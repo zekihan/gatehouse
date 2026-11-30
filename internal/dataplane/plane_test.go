@@ -482,7 +482,13 @@ func TestBackendAddressesNeedOperatorNetworks(t *testing.T) {
 			input := &snapshot.Backend{
 				Service: "tenant/app", Port: 80, Endpoints: tc.endpoints, ClusterIP: tc.clusterIP,
 			}
-			if got := newBackend(cfg, input, snapshot.Deadlines{}, false) != nil; got != tc.want {
+			if got := newBackend(
+				cfg,
+				input,
+				snapshot.Deadlines{},
+				false,
+				snapshot.AffinityKeys{},
+			) != nil; got != tc.want {
 				t.Fatalf("backend accepted=%t, want %t", got, tc.want)
 			}
 		})
@@ -527,7 +533,8 @@ func TestBackendSelectionAndTrust(t *testing.T) {
 				},
 				StickyCookie: "sticky",
 			}
-			b := newBackend(cfg, &base, snapshot.Deadlines{}, false)
+			keys := snapshot.AffinityKeys{Current: make([]byte, 32)}
+			b := newBackend(cfg, &base, snapshot.Deadlines{}, false, keys)
 			if b.available() != tc.want {
 				t.Fatalf("backend available=%t", b.available())
 			}
@@ -558,12 +565,13 @@ func TestBackendSelectionAndTrust(t *testing.T) {
 				&base,
 				snapshot.Deadlines{},
 				false,
+				keys,
 			); c == nil || len(c.targets) != 1 ||
 				c.targets[0].addr.String() != base.ClusterIP {
 				t.Fatal("ClusterIP was not selected")
 			}
 			base.ClusterIP = net.JoinHostPort("192.0.2.3", strconv.Itoa(8081))
-			if newBackend(cfg, &base, snapshot.Deadlines{}, false) != nil {
+			if newBackend(cfg, &base, snapshot.Deadlines{}, false, keys) != nil {
 				t.Fatal("unapproved LAN port accepted")
 			}
 		})

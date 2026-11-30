@@ -147,6 +147,8 @@ func bootstrapValues() map[string][]byte {
 		"cookie-admin-previous":   key,
 		"cookie-user-current":     key,
 		"cookie-user-previous":    key,
+		affinityCurrent:           key,
+		affinityPrevious:          key,
 		"gossip-current":          key,
 		"gossip-previous":         key,
 		"crowdsec-lapi-key":       []byte("disposable-bouncer"),

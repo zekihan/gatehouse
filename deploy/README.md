@@ -29,6 +29,15 @@ protected host to check the login redirect. The session cookie is named
 `__Secure-gatehouse-session-<class>`. `POST /oauth2/sign_out` clears the
 class session in the browser.
 
+For backend stickiness, `gatehouse-bootstrap` also supplies independent
+base64-encoded 32-byte `affinity-current` and `affinity-previous` keys. All
+replicas watch the same Secret. Gatehouse accepts IDs made with either key and
+issues IDs with the current key. To rotate without repinning during propagation,
+stage the new key as previous, wait for all replicas to acknowledge the update,
+then swap the two keys. Existing unkeyed cookies repin on their next request.
+For file-mode sticky backends, set `affinityKeys.current` and optionally
+`affinityKeys.previous` on the resolved JSON snapshot using the same encoding.
+
 The generated controller Role permits Lease operations in the Gatehouse
 namespace. Keep that namespace and its replica label under operator control.
 Gatehouse writes acknowledgements named `gatehouse-ack-<pod>` every ten

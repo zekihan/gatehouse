@@ -16,6 +16,12 @@ type DataPlane struct {
 	EdgeSecrets    map[string]map[string]string      `json:"edgeSecrets,omitempty"`
 	OIDCSecrets    map[string]string                 `json:"oidcSecrets,omitempty"`
 	ForwardAuthTLS map[string]dependencytls.Material `json:"forwardAuthTLS,omitempty"`
+	AffinityKeys   AffinityKeys                      `json:"affinityKeys,omitzero"`
+}
+
+type AffinityKeys struct {
+	Current  []byte `json:"current"`
+	Previous []byte `json:"previous,omitempty"`
 }
 
 // Host is keyed by the exact registry hostname. A missing certificate or

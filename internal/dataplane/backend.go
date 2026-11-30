@@ -2,6 +2,7 @@ package dataplane
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
@@ -33,8 +34,9 @@ type weighted struct {
 }
 
 type endpoint struct {
-	addr netip.AddrPort
-	id   string
+	addr       netip.AddrPort
+	id         string
+	previousID string
 }
 
 type backend struct {
@@ -55,11 +57,12 @@ func (r *route) addBackend(
 	cfg *config.Config,
 	input *snapshot.Backend,
 	weight uint32,
+	keys snapshot.AffinityKeys,
 ) {
 	if weight == 0 {
 		return
 	}
-	value := newBackend(cfg, input, r.rule.Deadlines, false)
+	value := newBackend(cfg, input, r.rule.Deadlines, false, keys)
 	r.total += uint64(weight)
 	r.backends = append(r.backends, weighted{end: r.total, value: value})
 	if value != nil && len(value.targets) != 0 {
@@ -92,19 +95,23 @@ func newBackend(
 	input *snapshot.Backend,
 	deadlines snapshot.Deadlines,
 	stream bool,
+	keys snapshot.AffinityKeys,
 ) *backend {
 	if input == nil || input.Port == 0 || stream && (input.TLSRequired || input.TLS != nil) ||
 		!stream && input.ProxyV2 || oidclogin.ReservedCookieName(input.StickyCookie) {
 		return nil
 	}
 	b := &backend{
-		name: input.Service, port: input.Port, cookie: input.StickyCookie,
+		name: input.Service, port: input.Port,
 		time: phaseDefaults(deadlines), proxyV2: input.ProxyV2,
+	}
+	if !stream {
+		b.cookie = input.StickyCookie
 	}
 	if !b.initTLS(cfg.DeviceTrust, input) {
 		return nil
 	}
-	if !b.initEndpoints(cfg, input) || stream && len(b.targets) == 0 {
+	if !b.initEndpoints(cfg, input, keys) || stream && len(b.targets) == 0 {
 		return nil
 	}
 	return b
@@ -112,7 +119,15 @@ func newBackend(
 
 // initEndpoints repeats the controller's address check, so a snapshot from a
 // file or an older compiler cannot dial outside the operator's networks.
-func (b *backend) initEndpoints(cfg *config.Config, input *snapshot.Backend) bool {
+func (b *backend) initEndpoints(
+	cfg *config.Config,
+	input *snapshot.Backend,
+	keys snapshot.AffinityKeys,
+) bool {
+	if b.cookie != "" &&
+		(len(keys.Current) != 32 || len(keys.Previous) != 0 && len(keys.Previous) != 32) {
+		return false
+	}
 	addresses, allowed := input.Endpoints, cfg.AllowsEndpoint
 	if input.ClusterIP != "" {
 		addresses, allowed = []string{input.ClusterIP}, cfg.AllowsClusterIP
@@ -129,11 +144,23 @@ func (b *backend) initEndpoints(cfg *config.Config, input *snapshot.Backend) boo
 		}
 		if !seen[addr] {
 			seen[addr] = true
-			hash := sha256.Sum256([]byte(addr.String()))
-			b.targets = append(b.targets, endpoint{addr: addr, id: hex.EncodeToString(hash[:8])})
+			target := endpoint{addr: addr}
+			if b.cookie != "" {
+				target.id = affinityID(keys.Current, addr)
+				if len(keys.Previous) != 0 {
+					target.previousID = affinityID(keys.Previous, addr)
+				}
+			}
+			b.targets = append(b.targets, target)
 		}
 	}
 	return true
+}
+
+func affinityID(key []byte, addr netip.AddrPort) string {
+	mac := hmac.New(sha256.New, key)
+	_, _ = mac.Write(addr.AppendTo([]byte("gatehouse-affinity-v1\x00")))
+	return hex.EncodeToString(mac.Sum(nil)[:16])
 }
 
 func (b *backend) initTLS(trust config.DeviceTrust, input *snapshot.Backend) bool {
@@ -188,7 +215,9 @@ func (b *backend) selectEndpoint(r *http.Request) endpoint {
 	if b.cookie != "" {
 		if cookie, err := r.Cookie(b.cookie); err == nil {
 			for _, target := range b.targets {
-				if target.id == cookie.Value {
+				if hmac.Equal([]byte(target.id), []byte(cookie.Value)) ||
+					target.previousID != "" &&
+						hmac.Equal([]byte(target.previousID), []byte(cookie.Value)) {
 					return target
 				}
 			}
