@@ -168,8 +168,13 @@ func normalizedPath(r *http.Request) (string, bool) {
 		}
 	}
 	clean := path.Clean(r.URL.Path)
-	if clean != "/" && strings.HasSuffix(r.URL.Path, "/") {
-		clean += "/"
+	if trimmed, trailingSlash := strings.CutSuffix(r.URL.Path, "/"); clean != "/" && trailingSlash {
+		switch trimmed[strings.LastIndexByte(trimmed, '/')+1:] {
+		case "", ".", "..":
+			return clean, true
+		default:
+			return clean + "/", true
+		}
 	}
 	return clean, true
 }
