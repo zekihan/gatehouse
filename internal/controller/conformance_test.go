@@ -35,6 +35,7 @@ dnsGroups: {none: null}
 clientCertProfiles: {}
 forwardAuthClasses: {}
 authClasses: {}
+clusterNetworks: {pods: [10.42.0.0/16], services: [10.43.0.0/16]}
 lanBackends: []
 deviceTrust: {caConfigMap: device-ca, exceptions: []}
 defaults:

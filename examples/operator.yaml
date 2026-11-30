@@ -93,6 +93,9 @@ dnsGroups:
   frps-single-2: frps-gw-single-2.noqer.com
   frps-single-3: frps-gw-single-3.noqer.com
   none: null
+clusterNetworks:
+  pods: [10.42.0.0/16, fd12:3456:789a:4200::/56]
+  services: [10.43.0.0/16, fd12:3456:789a:4300::/112]
 lanBackends: [{cidr: 192.168.2.50/32, ports: [8006]}]
 authClasses:
   admin:

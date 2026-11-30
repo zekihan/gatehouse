@@ -63,8 +63,12 @@ func newFence(
 		EdgeSecrets [][32]byte                         `json:"edgeSecrets"`
 		ForwardAuth map[string]config.ForwardAuthClass `json:"forwardAuth"`
 		Trust       config.DeviceTrust                 `json:"trust"`
+		Cluster     config.ClusterNetworks             `json:"cluster"`
 		LAN         []config.LANBackend                `json:"lan"`
-	}{host, registry, cfg.Ports[number], port.hashes, cfg.ForwardAuthClasses, cfg.DeviceTrust, cfg.LANBackends}
+	}{
+		host, registry, cfg.Ports[number], port.hashes, cfg.ForwardAuthClasses, cfg.DeviceTrust,
+		cfg.ClusterNetworks, cfg.LANBackends,
+	}
 	data, err := json.Marshal(input)
 	if err != nil {
 		// A malformed file or controller input must never keep an old fence

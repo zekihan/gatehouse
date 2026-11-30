@@ -23,6 +23,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
+	"net/netip"
 	"net/url"
 	"os"
 	"os/exec"
@@ -438,9 +439,14 @@ func (f *oidcFixture) newReplica(
 }
 
 func (f *oidcFixture) edgeSnapshot(port uint16, app, key, previous string) *snapshot.Snapshot {
+	backend := netip.MustParseAddrPort(app)
 	return &snapshot.Snapshot{
 		Config: &config.Config{
 			Ports: map[uint16]config.Port{port: {Identity: "direct"}},
+			LANBackends: []config.LANBackend{{
+				CIDR:  netip.PrefixFrom(backend.Addr(), backend.Addr().BitLen()).String(),
+				Ports: []uint16{backend.Port()},
+			}},
 			Hosts: map[string]config.Host{
 				protectedHost: {Namespace: "app", Protection: "oidc:user", Ports: []uint16{port}},
 				callbackHost: {

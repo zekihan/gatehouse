@@ -98,6 +98,25 @@ func TestValidate(t *testing.T) {
 		},
 		{"malformed LAN subnet", "192.168.2.50/32", "192.168.2.50/33", "/lanBackends/0/cidr"},
 		{
+			"missing cluster networks",
+			"clusterNetworks:\n  pods: [10.42.0.0/16, fd12:3456:789a:4200::/56]\n" +
+				"  services: [10.43.0.0/16, fd12:3456:789a:4300::/112]\n",
+			"",
+			"clusterNetworks",
+		},
+		{
+			"empty pod networks",
+			"pods: [10.42.0.0/16, fd12:3456:789a:4200::/56]",
+			"pods: []",
+			"/clusterNetworks/pods",
+		},
+		{
+			"bad Service network",
+			"services: [10.43.0.0/16,",
+			"services: [10.43.0.1/16,",
+			"/clusterNetworks/services/0",
+		},
+		{
 			"malformed device expiry",
 			"  exceptions: []",
 			"  exceptions: [{service: external-ingress/pve, port: 8006, expires: someday}]",

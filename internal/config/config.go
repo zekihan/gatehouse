@@ -22,6 +22,7 @@ type Config struct {
 	ForwardAuthClasses map[string]ForwardAuthClass  `json:"forwardAuthClasses"`
 	Hosts              map[string]Host              `json:"hosts"`
 	DNSGroups          map[string]*string           `json:"dnsGroups"`
+	ClusterNetworks    ClusterNetworks              `json:"clusterNetworks"`
 	LANBackends        []LANBackend                 `json:"lanBackends"`
 	AuthClasses        map[string]AuthClass         `json:"authClasses"`
 	DeviceTrust        DeviceTrust                  `json:"deviceTrust"`
@@ -92,6 +93,14 @@ type Delegation struct {
 	Methods     []string `json:"methods"`
 	ForwardAuth string   `json:"forwardAuth"`
 	Rewrite     string   `json:"rewrite,omitempty"`
+}
+
+// ClusterNetworks are the Kubernetes pod and Service CIDRs. Endpoint addresses
+// must be inside Pods and ClusterIPs inside Services unless lanBackends allows
+// the address and port.
+type ClusterNetworks struct {
+	Pods     []string `json:"pods"`
+	Services []string `json:"services"`
 }
 
 type LANBackend struct {

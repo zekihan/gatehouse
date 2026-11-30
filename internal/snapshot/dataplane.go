@@ -105,8 +105,7 @@ type Deadlines struct {
 type Backend struct {
 	Service      string      `json:"service"`
 	Port         uint16      `json:"port"`
-	Endpoints    []string    `json:"endpoints"` // IP:port, deduplicated again at runtime
-	LAN          bool        `json:"lan,omitempty"`
+	Endpoints    []string    `json:"endpoints"`           // IP:port, deduplicated again at runtime
 	ClusterIP    string      `json:"clusterIP,omitempty"` // IP:port, when ClusterIP mode is selected
 	StickyCookie string      `json:"stickyCookie,omitempty"`
 	TLSRequired  bool        `json:"tlsRequired,omitempty"`
