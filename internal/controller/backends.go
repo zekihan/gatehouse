@@ -27,6 +27,19 @@ type binding[T any] struct {
 	spec T
 }
 
+func addPolicyBinding[T any](
+	index map[target][]binding[T],
+	id target,
+	obj *unstructured.Unstructured,
+	spec T,
+) {
+	matches := index[id]
+	// Each policy's references are processed together, so only the last binding can be a duplicate.
+	if len(matches) == 0 || matches[len(matches)-1].obj != obj {
+		index[id] = append(matches, binding[T]{obj, spec})
+	}
+}
+
 type backendIndex struct {
 	service map[target][]binding[policy.BackendPolicySpec]
 	tls     map[target][]binding[gateway.BackendTLSPolicySpec]
@@ -47,10 +60,7 @@ func newBackendIndex(objects Objects) backendIndex {
 		for _, ref := range p.Spec.TargetRefs {
 			if ref.Group == "" && ref.Kind == services.kind && ref.SectionName != "" {
 				id := target{p.Namespace, ref.Name, ref.SectionName}
-				index.service[id] = append(
-					index.service[id],
-					binding[policy.BackendPolicySpec]{obj, p.Spec},
-				)
+				addPolicyBinding(index.service, id, obj, p.Spec)
 			}
 		}
 	}
