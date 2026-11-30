@@ -76,6 +76,55 @@ func TestRegistryDeniesAndInvalidPoliciesStayClosed(t *testing.T) {
 	}
 }
 
+func TestOwningRewriteCannotReachRegistryDeny(t *testing.T) {
+	deny := &config.Deny{Exact: []string{"/reserved"}, Prefixes: []string{"/internal"}}
+	t.Run("full path", func(t *testing.T) {
+		checkDeniedRewrite(t, deny, "/public", &snapshot.Rewrite{Path: "/reserved"}, authResult{})
+	})
+	t.Run("prefix suffix", func(t *testing.T) {
+		rewrite := &snapshot.Rewrite{Path: "/internal", Prefix: true}
+		checkDeniedRewrite(t, deny, "/public/item", rewrite, authResult{})
+	})
+	t.Run("normalized destination", func(t *testing.T) {
+		rewrite := &snapshot.Rewrite{Path: "/section/../reserved"}
+		checkDeniedRewrite(t, deny, "/public", rewrite, authResult{})
+	})
+}
+
+func TestRewriteCannotReachRegistryDeny(t *testing.T) {
+	deny := &config.Deny{Exact: []string{"/reserved", "/"}}
+	t.Run("registry delegation", func(t *testing.T) {
+		auth := authResult{delegation: &config.Delegation{Rewrite: "/reserved"}}
+		checkDeniedRewrite(t, deny, "/public", &snapshot.Rewrite{Path: "/allowed"}, auth)
+	})
+	t.Run("metrics default", func(t *testing.T) {
+		checkDeniedRewrite(t, deny, "/metrics", nil, authResult{})
+	})
+}
+
+func checkDeniedRewrite(
+	t *testing.T,
+	deny *config.Deny,
+	path string,
+	rewrite *snapshot.Rewrite,
+	auth authResult,
+) {
+	t.Helper()
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, path, nil)
+	out := httptest.NewRecorder()
+	w := &responseWriter{ResponseWriter: out}
+	record := &requestRecord{}
+	// No backend is configured. The policy must reject the destination before backend selection.
+	route := &route{rule: snapshot.Route{Path: "/public", Rewrite: rewrite}}
+	New(Options{}).proxyRequest(&compiled{}, deny, route, w, req, record, path, auth)
+	if w.status != http.StatusForbidden || record.deny != "registry_path" {
+		t.Fatalf("got status %d and deny reason %q", w.status, record.deny)
+	}
+	if req.URL.Path != path {
+		t.Fatal("rewrite changed the inbound request")
+	}
+}
+
 func checkRegistryPath(t *testing.T, client *http.Client, path string, want int) {
 	t.Helper()
 	req, err := http.NewRequestWithContext(

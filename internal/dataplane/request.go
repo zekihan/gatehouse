@@ -203,6 +203,7 @@ func (p *Plane) applyPolicies(
 
 	p.proxyAuthorized(
 		state,
+		registry.Deny,
 		host,
 		route,
 		w,
@@ -214,8 +215,9 @@ func (p *Plane) applyPolicies(
 	)
 }
 
-func (p *Plane) proxyAuthorized(state *compiled, host *edgeHost, route *route, w *responseWriter,
-	req *http.Request, record *requestRecord, path string, auth authResult, identity streamIdentity,
+func (p *Plane) proxyAuthorized(state *compiled, deny *config.Deny, host *edgeHost, route *route,
+	w *responseWriter, req *http.Request, record *requestRecord, path string, auth authResult,
+	identity streamIdentity,
 ) {
 	if identity.name != "" || req.Header.Get("Upgrade") != "" {
 		ctx, finish := host.trackRequest(req.Context(), req, route, identity)
@@ -226,7 +228,7 @@ func (p *Plane) proxyAuthorized(state *compiled, host *edgeHost, route *route, w
 		}
 		req = req.WithContext(ctx)
 	}
-	p.proxyRequest(state, route, w, req, record, path, auth)
+	p.proxyRequest(state, deny, route, w, req, record, path, auth)
 }
 
 func authorizeForwardedMTLS(header http.Header, policy *snapshot.MTLSPolicy) {
@@ -250,6 +252,7 @@ func authorizeForwardedMTLS(header http.Header, policy *snapshot.MTLSPolicy) {
 
 func (p *Plane) proxyRequest(
 	state *compiled,
+	deny *config.Deny,
 	route *route,
 	w *responseWriter,
 	req *http.Request,
@@ -257,6 +260,11 @@ func (p *Plane) proxyRequest(
 	path string,
 	auth authResult,
 ) {
+	// Keep the inbound request immutable for logging and authorization.
+	r := req.Clone(req.Context())
+	if !applyRewrite(w, record, r, deny, rewriteTarget(route, path, auth.delegation)) {
+		return
+	}
 	target := route.choose()
 	if !target.available() {
 		reject(w, record, "invalid_backend", http.StatusInternalServerError)
@@ -267,9 +275,6 @@ func (p *Plane) proxyRequest(
 		http.Error(w, "Service Unavailable", http.StatusServiceUnavailable)
 		return
 	}
-	// Keep the inbound request immutable for logging and authorization.
-	r := req.Clone(req.Context())
-	applyRewrite(r, route, path, auth.delegation)
 	if rewrite := route.rule.Rewrite; auth.delegation == nil && rewrite != nil &&
 		rewrite.Host != "" {
 		r.Host = rewrite.Host
@@ -309,23 +314,46 @@ func (p *Plane) proxyRequest(
 	target.proxy.ServeHTTP(w, r.WithContext(ctx))
 }
 
-func applyRewrite(r *http.Request, route *route, path string, delegation *config.Delegation) {
+func applyRewrite(
+	w http.ResponseWriter,
+	record *requestRecord,
+	r *http.Request,
+	deny *config.Deny,
+	next string,
+) bool {
+	if next == "" {
+		return true
+	}
+	rewritePath(r, next)
+	rewritten, valid := normalizedPath(r)
+	if !valid || !strings.HasPrefix(next, "/") {
+		reject(w, record, "ambiguous_path", http.StatusBadRequest)
+		return false
+	}
+	if denied(deny, rewritten) {
+		reject(w, record, "registry_path", http.StatusForbidden)
+		return false
+	}
+	return true
+}
+
+func rewriteTarget(route *route, path string, delegation *config.Delegation) string {
+	rewrite := route.rule.Rewrite
 	switch {
 	case path == "/metrics" || path == "/metrics/":
-		rewritePath(r, "/")
-	case delegation != nil:
-		if delegation.Rewrite != "" {
-			rewritePath(r, delegation.Rewrite)
-		}
-	case route.rule.Rewrite != nil && route.rule.Rewrite.Path != "":
-		rewrite := route.rule.Rewrite
+		return "/"
+	case delegation != nil && delegation.Rewrite != "":
+		return delegation.Rewrite
+	case delegation == nil && rewrite != nil && rewrite.Path != "":
 		next := rewrite.Path
 		if rewrite.Prefix {
 			if suffix := strings.TrimPrefix(path, route.rule.Path); suffix != "" {
 				next = strings.TrimRight(next, "/") + "/" + strings.TrimLeft(suffix, "/")
 			}
 		}
-		rewritePath(r, next)
+		return next
+	default:
+		return ""
 	}
 }
 

@@ -349,6 +349,13 @@ func TestRouteHeadersAndRewrites(t *testing.T) {
 			{Name: "invalid", Path: "/invalid", Exact: true},
 			{Name: "protected", Path: "/private", Exact: true, Backend: be},
 			{
+				Name:    "metrics-probe",
+				Path:    "/probe",
+				Exact:   true,
+				Backend: be,
+				Rewrite: &snapshot.Rewrite{Path: "/metrics"},
+			},
+			{
 				Name:    "metrics",
 				Path:    "/metrics",
 				Backend: be,
@@ -379,6 +386,7 @@ func TestRouteHeadersAndRewrites(t *testing.T) {
 		{path: "/apps/a?z=1", code: 200, want: "/service/a?z=1|127.0.0.1|127.0.0.1|||"},
 		{path: "/apps2/../%61pp?x=%2b&bad=%zz", code: 200, want: "/apps2/../%61pp?x=%2b&bad=%zz|127.0.0.1|127.0.0.1|||"},
 		{path: "/metrics/?raw=%2b", code: 200, want: "/?raw=%2b|127.0.0.1|127.0.0.1|||"},
+		{path: "/probe?raw=%2b", code: 200, want: "/metrics?raw=%2b|127.0.0.1|127.0.0.1|||"},
 		{path: "/else/../%70rivate", code: 403},
 		{path: "/private%2Fa", code: 400},
 		{path: "/%252e", code: 400},
