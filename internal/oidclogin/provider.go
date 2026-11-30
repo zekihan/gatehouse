@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"sync"
 	"time"
 
@@ -55,7 +56,8 @@ func (p *provider) load(ctx context.Context) (*metadata, error) {
 	}
 	endpoint := discovery.Endpoint()
 	var claims struct {
-		JWKS string `json:"jwks_uri"`
+		JWKS       string   `json:"jwks_uri"`
+		Algorithms []string `json:"id_token_signing_alg_values_supported"`
 	}
 	if discovery.Claims(&claims) != nil || httpsEndpoint(claims.JWKS) == nil ||
 		httpsEndpoint(endpoint.AuthURL) == nil || httpsEndpoint(endpoint.TokenURL) == nil {
@@ -63,9 +65,18 @@ func (p *provider) load(ctx context.Context) (*metadata, error) {
 		return nil, errProvider
 	}
 	endpoint.AuthStyle = oauth2.AuthStyleInHeader
+	algs := slices.DeleteFunc(claims.Algorithms, func(alg string) bool {
+		return !supportsSigningAlgorithm(alg)
+	})
 	p.metadata = &metadata{
 		endpoint: endpoint,
-		verifier: discovery.Verifier(&oidc.Config{ClientID: p.clientID}),
+		verifier: oidc.NewVerifier(
+			p.issuer,
+			&jwksCache{url: claims.JWKS, client: p.client},
+			&oidc.Config{
+				ClientID: p.clientID, SupportedSigningAlgs: algs,
+			},
+		),
 	}
 	return p.metadata, nil
 }
