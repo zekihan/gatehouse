@@ -65,6 +65,14 @@ The same listener serves `GET /metrics` using Prometheus text exposition.
 | `gatehouse_api_last_sync_timestamp` | gauge | None, Kubernetes only |
 | `gatehouse_device_tls_exceptions` | gauge | None |
 | `gatehouse_open_connections` | gauge | `listener` |
+| `gatehouse_handshakes_in_progress` | gauge | `listener`, connections holding one of the listener's 128 preparation slots |
+| `gatehouse_handshake_rejections_total` | counter | `listener, reason`: `capacity`, `source_quota`, `proxy_header_timeout` or `client_hello_timeout` |
+
+Connections are prepared in stages: a PROXY v2 header must arrive within 3
+seconds of accept, the ClientHello within 5 seconds, and the TLS handshake must
+finish within 10 seconds. Each preparation slot is charged to the PROXY v2
+client once its header arrives, otherwise to the socket peer. One source holds
+at most 32 of a listener's 128 slots, so the rest stay available to others.
 
 Unrecognized HTTP methods are grouped under `OTHER` in metrics. Traffic and
 denial series appear after the first matching observation. When a policy
