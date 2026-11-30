@@ -10,8 +10,10 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptrace"
 	"net/http/httputil"
 	"net/netip"
+	"net/textproto"
 	"slices"
 	"strconv"
 	"sync"
@@ -19,6 +21,7 @@ import (
 	"time"
 
 	"github.com/zekihan/gatehouse/internal/config"
+	"github.com/zekihan/gatehouse/internal/oidclogin"
 	"github.com/zekihan/gatehouse/internal/snapshot"
 )
 
@@ -311,6 +314,7 @@ func (b *backend) reverseProxy(
 		Transport: roundTripper{backend: b, pooled: pooled, fresh: fresh},
 		ModifyResponse: func(resp *http.Response) error {
 			applyFilter(resp.Header, headers, reserved)
+			oidclogin.StripSetCookies(resp.Header)
 			if b.cookie != "" && resp.StatusCode >= 200 && resp.StatusCode < 400 {
 				state := requestBackend(resp.Request)
 				resp.Header.Add("Set-Cookie", (&http.Cookie{
@@ -330,7 +334,11 @@ func (b *backend) reverseProxy(
 				resp.Body = stream
 				return nil
 			}
-			return compressResponse(resp, state.compression, state.coding)
+			if err := compressResponse(resp, state.compression, state.coding); err != nil {
+				return err
+			}
+			resp.Body = &cookieTrailerBody{ReadCloser: resp.Body, trailer: &resp.Trailer}
+			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			var timeout net.Error
@@ -362,6 +370,13 @@ type roundTripper struct {
 	pooled, fresh *http.Transport
 }
 
+var backendResponseTrace = httptrace.ClientTrace{
+	Got1xxResponse: func(_ int, header textproto.MIMEHeader) error {
+		oidclogin.StripSetCookies(http.Header(header))
+		return nil
+	},
+}
+
 func (t roundTripper) RoundTrip(r *http.Request) (*http.Response, error) {
 	start := time.Now()
 	state := requestBackend(r)
@@ -371,7 +386,9 @@ func (t roundTripper) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	ctx, cancel := context.WithCancel(r.Context())
 	defer func() { state.upstream = time.Since(start) }()
-	r = r.WithContext(ctx)
+	// ReverseProxy forwards informational responses via its trace before ModifyResponse runs.
+	trace := backendResponseTrace
+	r = r.WithContext(httptrace.WithClientTrace(ctx, &trace))
 	if r.Body != nil {
 		// ReverseProxy owns the original body. A failed dial must not close
 		// it before the next endpoint can try to send it.
@@ -405,6 +422,20 @@ func (t roundTripper) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	cancel()
 	return nil, err
+}
+
+type cookieTrailerBody struct {
+	io.ReadCloser
+
+	trailer *http.Header
+}
+
+func (b *cookieTrailerBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if errors.Is(err, io.EOF) {
+		oidclogin.StripSetCookies(*b.trailer)
+	}
+	return n, err
 }
 
 type phaseBody struct {
