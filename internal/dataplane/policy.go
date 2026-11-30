@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"crypto/x509"
 	"encoding/hex"
+	"encoding/pem"
 	"errors"
 	"io"
 	"net/http"
@@ -167,30 +168,90 @@ func (p *mtlsPolicy) acceptedAnchor(chains [][]*x509.Certificate, now time.Time)
 	return [32]byte{}
 }
 
+type mtlsTrust struct {
+	roots     *x509.CertPool
+	originals map[*x509.Certificate]*x509.Certificate
+}
+
+func newMTLSTrust(bundle []byte) (*x509.CertPool, mtlsTrust) {
+	strict := x509.NewCertPool()
+	trust := mtlsTrust{
+		roots:     x509.NewCertPool(),
+		originals: make(map[*x509.Certificate]*x509.Certificate),
+	}
+	for len(bundle) > 0 {
+		var block *pem.Block
+		block, bundle = pem.Decode(bundle)
+		if block == nil {
+			break
+		}
+		if block.Type != "CERTIFICATE" || len(block.Headers) != 0 {
+			continue
+		}
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			continue
+		}
+		strict.AddCert(cert)
+		pathCert := mtlsPathCertificate(cert)
+		trust.roots.AddCert(pathCert)
+		trust.originals[pathCert] = cert
+	}
+	return strict, trust
+}
+
+var mtlsPathTime = time.Unix(0, 0)
+
+func mtlsPathCertificate(cert *x509.Certificate) *x509.Certificate {
+	// Only path validation is cached. Request authorization checks each
+	// certificate's original dates against the current time and skew window.
+	pathCert := *cert
+	pathCert.NotBefore = mtlsPathTime
+	pathCert.NotAfter = mtlsPathTime
+	return &pathCert
+}
+
+func (t mtlsTrust) verifiedPaths(peer []*x509.Certificate) [][]*x509.Certificate {
+	if len(peer) == 0 || t.roots == nil {
+		return nil
+	}
+	leaf := mtlsPathCertificate(peer[0])
+	originals := make(map[*x509.Certificate]*x509.Certificate, len(peer))
+	originals[leaf] = peer[0]
+	intermediates := x509.NewCertPool()
+	for _, cert := range peer[1:] {
+		pathCert := mtlsPathCertificate(cert)
+		intermediates.AddCert(pathCert)
+		originals[pathCert] = cert
+	}
+	chains, err := leaf.Verify(x509.VerifyOptions{
+		Roots:         t.roots,
+		Intermediates: intermediates,
+		CurrentTime:   mtlsPathTime,
+		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	})
+	if err != nil {
+		return nil
+	}
+	for _, chain := range chains {
+		for i, cert := range chain {
+			original := originals[cert]
+			if original == nil {
+				original = t.originals[cert]
+			}
+			chain[i] = original
+		}
+	}
+	return chains
+}
+
 func (c *sourceConn) verify(r *http.Request, host *edgeHost) [][]*x509.Certificate {
 	c.verifyMu.Lock()
 	defer c.verifyMu.Unlock()
 	if c.verifyDigest == host.snapshotDigest && c.verifyKey == host.authKey {
 		return c.verified
 	}
-	peer := r.TLS.PeerCertificates
-	roots := host.tls.ClientCAs
-	var chains [][]*x509.Certificate
-	if len(peer) != 0 && roots != nil {
-		intermediates := x509.NewCertPool()
-		for _, cert := range peer[1:] {
-			intermediates.AddCert(cert)
-		}
-		var err error
-		chains, err = peer[0].Verify(x509.VerifyOptions{
-			Roots:         roots,
-			Intermediates: intermediates,
-			KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
-		})
-		if err != nil {
-			chains = nil
-		}
-	}
+	chains := host.clientTrust.verifiedPaths(r.TLS.PeerCertificates)
 	c.verifyDigest, c.verifyKey, c.verified = host.snapshotDigest, host.authKey, chains
 	return chains
 }
