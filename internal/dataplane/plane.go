@@ -119,6 +119,7 @@ type edgeHost struct {
 	authKey        [32]byte
 	snapshotDigest string
 	tls            *tls.Config
+	clientTrust    mtlsTrust
 	passthrough    *backend
 	routes         []*route
 }
@@ -249,7 +250,7 @@ func (s *compiled) compileHost(
 	}
 
 	if input.Certificate != nil {
-		h.tls = makeTLS(cfg, name, registry, input)
+		h.tls = h.makeTLS(cfg, name, registry, input)
 	}
 	if h.tls == nil {
 		return h
@@ -265,7 +266,7 @@ func (s *compiled) compileHost(
 	return h
 }
 
-func makeTLS(
+func (h *edgeHost) makeTLS(
 	cfg *config.Config,
 	name string,
 	registry config.Host,
@@ -294,10 +295,11 @@ func makeTLS(
 		if !ok {
 			return nil
 		}
-		pool := x509.NewCertPool()
-		if !pool.AppendCertsFromPEM(host.ClientCA) {
+		pool, trust := newMTLSTrust(host.ClientCA)
+		if len(trust.originals) == 0 {
 			return nil
 		}
+		h.clientTrust = trust
 		out.ClientCAs = pool
 		out.ClientAuth = tls.RequireAndVerifyClientCert
 		out.SessionTicketsDisabled = !profile.SessionTickets
