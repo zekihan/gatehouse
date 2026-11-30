@@ -234,7 +234,7 @@ func (c *compiler) applyResponseHeaders(route *snapshot.Route, headers map[strin
 		additions = make(map[string]string, len(headers))
 	}
 	for name, value := range headers {
-		if !c.validHeader(name, value) {
+		if !c.validResponseHeader(name, value) {
 			return false
 		}
 		canonical := http.CanonicalHeaderKey(name)

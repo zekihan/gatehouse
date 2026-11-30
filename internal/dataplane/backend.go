@@ -94,7 +94,7 @@ func newBackend(
 	stream bool,
 ) *backend {
 	if input == nil || input.Port == 0 || stream && (input.TLSRequired || input.TLS != nil) ||
-		!stream && input.ProxyV2 {
+		!stream && input.ProxyV2 || oidclogin.ReservedCookieName(input.StickyCookie) {
 		return nil
 	}
 	b := &backend{

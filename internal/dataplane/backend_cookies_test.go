@@ -20,6 +20,28 @@ const (
 	themeCookie       = "theme=__Secure-gatehouse-dark; Path=/"
 )
 
+func TestReservedStickyCookieIsNotInstalled(t *testing.T) {
+	t.Parallel()
+	cfg := &config.Config{
+		LANBackends: []config.LANBackend{{CIDR: "127.0.0.1/32", Ports: []uint16{9}}},
+	}
+	input := &snapshot.Backend{
+		Service: "ns/app", Port: 80, Endpoints: []string{"127.0.0.1:9"}, StickyCookie: "app-sticky",
+	}
+	ordinary := newBackend(cfg, input, snapshot.Deadlines{}, false)
+	if ordinary == nil || ordinary.cookie != "app-sticky" {
+		t.Fatal("ordinary sticky cookie backend was rejected")
+	}
+	for _, name := range []string{
+		"__Secure-gatehouse-session-user", "__sEcUrE-GATEHOUSE-fixture", "__Secure-gatehouse-",
+	} {
+		input.StickyCookie = name
+		if reserved := newBackend(cfg, input, snapshot.Deadlines{}, false); reserved != nil {
+			t.Errorf("reserved sticky cookie %q was installed on a backend", name)
+		}
+	}
+}
+
 func TestBackendSetCookieCannotPlantGatehousePrefix(t *testing.T) {
 	back := httptest.NewServer(http.HandlerFunc(cookieBackend))
 	t.Cleanup(back.Close)

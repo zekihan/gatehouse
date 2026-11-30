@@ -20,6 +20,26 @@ import (
 
 const backendNamespace = "tenant"
 
+func TestBackendPolicyRejectsReservedStickyCookie(t *testing.T) {
+	t.Parallel()
+	plan := &snapshot.Backend{}
+	if _, reason := useBackendPolicy(
+		plan,
+		policy.BackendPolicySpec{StickyCookie: "app-sticky"},
+	); reason != "" || plan.StickyCookie != "app-sticky" {
+		t.Fatalf("ordinary sticky cookie rejected: %q", reason)
+	}
+	for _, name := range []string{
+		"__Secure-gatehouse-session-user", "__sEcUrE-GATEHOUSE-fixture", "__Secure-gatehouse-",
+	} {
+		_, reason := useBackendPolicy(plan, policy.BackendPolicySpec{StickyCookie: name})
+		if reason != "InvalidStickyCookie" || plan.StickyCookie != "app-sticky" {
+			t.Errorf("reserved sticky cookie %q: result %q, installed cookie %q",
+				name, reason, plan.StickyCookie)
+		}
+	}
+}
+
 // A tenant that can write a Service and an EndpointSlice must not make the
 // edge dial an address the operator did not allow. A selector and a matching
 // owner reference are tenant-controlled and prove nothing about the address.

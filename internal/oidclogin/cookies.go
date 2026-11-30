@@ -124,19 +124,26 @@ func StripCookies(header http.Header) {
 	}
 }
 
+// ReservedCookieName reports whether a cookie name uses Gatehouse's reserved prefix.
+func ReservedCookieName(name string) bool {
+	return len(name) >= len(cookiePrefix) &&
+		strings.EqualFold(name[:len(cookiePrefix)], cookiePrefix)
+}
+
+// ReservedSetCookie reports whether a Set-Cookie value sets a Gatehouse cookie.
+func ReservedSetCookie(line string) bool {
+	pair, _, _ := strings.Cut(line, ";")
+	name, _, ok := strings.Cut(pair, "=")
+	return ok && ReservedCookieName(strings.TrimSpace(name))
+}
+
 // StripSetCookies prevents backend responses from setting Gatehouse cookies.
 func StripSetCookies(header http.Header) {
 	cookies := header.Values("Set-Cookie")
 	if len(cookies) == 0 {
 		return
 	}
-	kept := slices.DeleteFunc(cookies, func(line string) bool {
-		pair, _, _ := strings.Cut(line, ";")
-		name, _, ok := strings.Cut(pair, "=")
-		name = strings.TrimSpace(name)
-		return ok && len(name) >= len(cookiePrefix) &&
-			strings.EqualFold(name[:len(cookiePrefix)], cookiePrefix)
-	})
+	kept := slices.DeleteFunc(cookies, ReservedSetCookie)
 	if len(kept) == 0 {
 		header.Del("Set-Cookie")
 	} else {
