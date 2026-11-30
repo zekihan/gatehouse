@@ -122,16 +122,18 @@ func acceptMTLS(_ http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// authorizeMTLS returns the accepted identity and the time its chain stops
+// being valid within the plugin's 60-second clock skew.
 func authorizeMTLS(
 	w http.ResponseWriter,
 	r *http.Request,
 	policy *mtlsPolicy,
 	host *edgeHost,
-) (streamIdentity, bool) {
+) (streamIdentity, time.Time, bool) {
 	if policy == nil || host.tls == nil || r.TLS == nil || r.TLS.Version < host.tls.MinVersion ||
 		len(r.TLS.VerifiedChains) == 0 {
 		http.Error(w, "Forbidden", http.StatusForbidden)
-		return streamIdentity{}, false
+		return streamIdentity{}, time.Time{}, false
 	}
 	state := *r.TLS
 	if original, ok := r.Context().Value(connKey{}).(*sourceConn); ok &&
@@ -144,17 +146,19 @@ func authorizeMTLS(
 	now := time.Now()
 	policy.handler.ServeHTTP(w, probe)
 	if !accepted {
-		return streamIdentity{}, false
+		return streamIdentity{}, time.Time{}, false
 	}
-	return streamIdentity{
-		name:   r.Header.Get(identityHeader),
-		anchor: policy.acceptedAnchor(state.VerifiedChains, now),
-	}, true
+	anchor, expires := policy.acceptedChain(state.VerifiedChains, now)
+	return streamIdentity{name: r.Header.Get(identityHeader), anchor: anchor}, expires, true
 }
 
-// The plugin forwards the leaf facts but does not expose its selected anchor.
+// The plugin forwards the leaf facts but does not expose its selected chain.
 // It chooses the first pinned chain valid within its 60-second clock skew.
-func (p *mtlsPolicy) acceptedAnchor(chains [][]*x509.Certificate, now time.Time) [32]byte {
+// The chain expires 60 seconds after its earliest NotAfter. A zero expiry
+// means no chain matched and ends the stream at once.
+func (p *mtlsPolicy) acceptedChain(
+	chains [][]*x509.Certificate, now time.Time,
+) ([32]byte, time.Time) {
 	for _, chain := range chains {
 		fp := sha256.Sum256(chain[len(chain)-1].Raw)
 		if slices.Contains(p.anchors, hex.EncodeToString(fp[:])) &&
@@ -162,10 +166,16 @@ func (p *mtlsPolicy) acceptedAnchor(chains [][]*x509.Certificate, now time.Time)
 				return now.Before(cert.NotBefore.Add(-time.Minute)) ||
 					now.After(cert.NotAfter.Add(time.Minute))
 			}) {
-			return fp
+			expires := chain[0].NotAfter
+			for _, cert := range chain[1:] {
+				if cert.NotAfter.Before(expires) {
+					expires = cert.NotAfter
+				}
+			}
+			return fp, expires.Add(time.Minute)
 		}
 	}
-	return [32]byte{}
+	return [32]byte{}, time.Time{}
 }
 
 type mtlsTrust struct {
@@ -288,6 +298,7 @@ func (s *compiled) compileForwardAuth(input *snapshot.Snapshot) {
 type authResult struct {
 	delegation *config.Delegation
 	strip      []string
+	expires    time.Time
 }
 
 func (a authResult) stripCredentials(h http.Header) {
@@ -377,7 +388,8 @@ func (s *compiled) authorize(
 		return authResult{}, false
 	}
 	if kind == "oidc" && isAuthPath(info.Path) {
-		return authResult{}, s.oidc[class].Authorize(w, req, info.Host, info.Path, time.Now())
+		_, allowed := s.oidc[class].Authorize(w, req, info.Host, info.Path, time.Now())
+		return authResult{}, allowed
 	}
 	rule := info.Route
 	grant, delegated := delegatedPath(registry, info.Path, req.Method)
@@ -396,7 +408,8 @@ func (s *compiled) authorize(
 		return authResult{}, false
 	}
 	if kind == "oidc" {
-		return authResult{}, s.oidc[class].Authorize(w, req, info.Host, info.Path, time.Now())
+		expires, allowed := s.oidc[class].Authorize(w, req, info.Host, info.Path, time.Now())
+		return authResult{expires: expires}, allowed
 	}
 	return authResult{}, true
 }

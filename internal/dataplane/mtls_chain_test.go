@@ -150,12 +150,31 @@ func issueSkewed(t *testing.T, root *issued, tc skewCase) (*issued, *issued) {
 	return mintCert(t, intermediate, leafTpl), intermediate
 }
 
+const chainPort = 18080
+
 func compiledChainHost(t *testing.T, root *issued) *edgeHost {
 	t.Helper()
 	server, _ := makeCertificate(t)
-	const port = 18080
+	plane := New(Options{})
+	if err := plane.Update(chainSnapshot(server, root.pem(), root)); err != nil {
+		t.Fatal(err)
+	}
+	return chainHost(t, plane)
+}
+
+func chainHost(t *testing.T, plane *Plane) *edgeHost {
+	t.Helper()
+	host := plane.state.Load().ports[chainPort].hosts[fixtureHost]
+	if host == nil || len(host.routes) == 0 || host.routes[0].mtls == nil || host.tls == nil {
+		t.Fatal("mTLS trust was not compiled")
+	}
+	return host
+}
+
+func chainSnapshot(server *snapshot.KeyPair, bundle []byte, root *issued) *snapshot.Snapshot {
+	const port = chainPort
 	snap := testSnapshot(port, config.Port{Identity: "direct"}, snapshot.Host{
-		Certificate: server, ClientCA: root.pem(),
+		Certificate: server, ClientCA: bundle,
 		Routes: []snapshot.Route{{
 			Name: "protected", Path: "/", Namespace: "ns",
 			Backend: &snapshot.Backend{Port: 80, Endpoints: []string{"127.0.0.1:9"}},
@@ -171,20 +190,10 @@ func compiledChainHost(t *testing.T, root *issued) *edgeHost {
 		Namespace: "ns", Ports: []uint16{port}, Protection: "mtls:clients",
 		Identities: []string{testIdentity},
 	}
-	plane := New(Options{})
-	if err := plane.Update(snap); err != nil {
-		t.Fatal(err)
-	}
-	host := plane.state.Load().ports[port].hosts[fixtureHost]
-	if host == nil || len(host.routes) == 0 || host.routes[0].mtls == nil || host.tls == nil {
-		t.Fatal("mTLS trust was not compiled")
-	}
-	return host
+	return snap
 }
 
-func authorizeChain(
-	t *testing.T, host *edgeHost, conn *sourceConn, peers []*x509.Certificate,
-) (streamIdentity, http.Header, bool) {
+func chainRequest(t *testing.T, conn *sourceConn, peers []*x509.Certificate) *http.Request {
 	t.Helper()
 	req := &http.Request{
 		Method: http.MethodGet, Host: fixtureHost, Header: make(http.Header),
@@ -194,8 +203,15 @@ func authorizeChain(
 			PeerCertificates: peers[:len(peers)-1], VerifiedChains: [][]*x509.Certificate{peers},
 		},
 	}
-	req = req.WithContext(context.WithValue(t.Context(), connKey{}, conn))
-	identity, allowed := authorizeMTLS(httptest.NewRecorder(), req, host.routes[0].mtls, host)
+	return req.WithContext(context.WithValue(t.Context(), connKey{}, conn))
+}
+
+func authorizeChain(
+	t *testing.T, host *edgeHost, conn *sourceConn, peers []*x509.Certificate,
+) (streamIdentity, http.Header, bool) {
+	t.Helper()
+	req := chainRequest(t, conn, peers)
+	identity, _, allowed := authorizeMTLS(httptest.NewRecorder(), req, host.routes[0].mtls, host)
 	return identity, req.Header, allowed
 }
 
@@ -263,6 +279,78 @@ func TestMTLSChainReverifyChecksTimeOnCachedPaths(t *testing.T) {
 		<-time.After(time.Nanosecond)
 		if _, _, allowed := authorizeChain(t, host, conn, peer); allowed {
 			t.Fatal("cached path accepted after the end of the grace window")
+		}
+	})
+}
+
+// A client-certificate stream ends 60 seconds after the earliest NotAfter in
+// its accepted chain, also after a trust change has reverified it.
+func TestMTLSStreamEndsAtChainExpiry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		root := mintCert(t, nil, caTemplate(t, "root"))
+		other := mintCert(t, nil, caTemplate(t, "other-root"))
+		intermediateTemplate := caTemplate(t, "intermediate")
+		intermediateTemplate.NotAfter = time.Now().Add(10 * time.Minute)
+		intermediate := mintCert(t, root, intermediateTemplate)
+		leaf := mintCert(t, intermediate, leafTemplate(t, testIdentity))
+		peer := []*x509.Certificate{leaf.cert, intermediate.cert, root.cert}
+
+		server, _ := makeCertificate(t)
+		plane := New(Options{})
+		if err := plane.Update(chainSnapshot(server, root.pem(), root)); err != nil {
+			t.Fatal(err)
+		}
+		host := chainHost(t, plane)
+		req := chainRequest(t, &sourceConn{}, peer)
+		identity, expires, allowed := authorizeMTLS(
+			httptest.NewRecorder(), req, host.routes[0].mtls, host,
+		)
+		if want := intermediate.cert.NotAfter.Add(time.Minute); !allowed || !expires.Equal(want) {
+			t.Fatalf("stream expiry = %v, %t; want %v", expires, allowed, want)
+		}
+		ctx, finish := host.trackRequest(req.Context(), req, host.routes[0], identity, expires)
+		defer finish()
+
+		// A trust-only change keeps the fence and reverifies the stream.
+		bundle := append(root.pem(), other.pem()...)
+		if err := plane.Update(chainSnapshot(server, bundle, root)); err != nil {
+			t.Fatal(err)
+		}
+		if chainHost(t, plane).fence != host.fence {
+			t.Fatal("a trust-only change retired the fence")
+		}
+		<-time.After(time.Until(expires) - time.Second)
+		synctest.Wait()
+		if ctx.Err() != nil {
+			t.Fatal("stream ended before its chain expired")
+		}
+		<-time.After(time.Second)
+		synctest.Wait()
+		if ctx.Err() == nil {
+			t.Fatal("stream outlived its accepted chain")
+		}
+	})
+}
+
+func TestMTLSStreamRejectsExpiredChain(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		root := mintCert(t, nil, caTemplate(t, "root"))
+		host := compiledChainHost(t, root)
+		leaf, intermediate := issueSkewed(t, root, skewCase{leafNotAfter: -insideSkew})
+		peer := []*x509.Certificate{leaf.cert, intermediate.cert, root.cert}
+		req := chainRequest(t, &sourceConn{}, peer)
+		identity, expires, allowed := authorizeMTLS(
+			httptest.NewRecorder(), req, host.routes[0].mtls, host,
+		)
+		if !allowed || time.Until(expires) != time.Minute-insideSkew {
+			t.Fatalf("skewed chain expiry = %v, %t", expires, allowed)
+		}
+		for _, until := range []time.Time{time.Now(), {}} {
+			ctx, finish := host.trackRequest(req.Context(), req, host.routes[0], identity, until)
+			if ctx.Err() == nil {
+				t.Fatalf("stream started with expiry %v", until)
+			}
+			finish()
 		}
 	})
 }

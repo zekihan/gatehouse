@@ -321,7 +321,7 @@ func (l *edgeListener) run(ctx context.Context) {
 			ready, upstream, fence := l.prepare(ctx, tracked, port, slot)
 			slot.leave()
 			if upstream != nil {
-				streamCtx, finish := fence.track(ctx)
+				streamCtx, finish := fence.track(ctx, time.Time{})
 				defer finish()
 				splice(streamCtx, ready, upstream, defaultDeadline)
 			} else if ready != nil {
