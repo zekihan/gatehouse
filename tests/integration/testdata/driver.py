@@ -2,6 +2,7 @@
 """Run the file snapshot data plane against the portable bench fixtures."""
 
 import base64
+import ipaddress
 import json
 import os
 import signal
@@ -72,6 +73,11 @@ def snapshot(legacy, root):
             registry.setdefault("deny", {}).setdefault("prefixes", []).append(route["path"])
             continue
         target = urlsplit(route["backend"])
+        # The bench backends listen on loopback, so list each one like a LAN backend.
+        address = ipaddress.ip_address(target.hostname)
+        grant = {"cidr": f"{address}/{address.max_prefixlen}", "ports": [target.port]}
+        if grant not in operator["lanBackends"]:
+            operator["lanBackends"].append(grant)
         rule = {
             "name": route["name"],
             "namespace": "bench",

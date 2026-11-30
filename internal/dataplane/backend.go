@@ -104,26 +104,27 @@ func newBackend(
 	if !b.initTLS(cfg.DeviceTrust, input) {
 		return nil
 	}
-	if !b.initEndpoints(cfg.LANBackends, input) || stream && len(b.targets) == 0 {
+	if !b.initEndpoints(cfg, input) || stream && len(b.targets) == 0 {
 		return nil
 	}
 	return b
 }
 
-func (b *backend) initEndpoints(allows []config.LANBackend, input *snapshot.Backend) bool {
-	addresses := input.Endpoints
+// initEndpoints repeats the controller's address check, so a snapshot from a
+// file or an older compiler cannot dial outside the operator's networks.
+func (b *backend) initEndpoints(cfg *config.Config, input *snapshot.Backend) bool {
+	addresses, allowed := input.Endpoints, cfg.AllowsEndpoint
 	if input.ClusterIP != "" {
-		addresses = []string{input.ClusterIP}
+		addresses, allowed = []string{input.ClusterIP}, cfg.AllowsClusterIP
 	}
 	seen := make(map[netip.AddrPort]bool)
 	for _, value := range addresses {
 		addr, err := netip.ParseAddrPort(value)
-		if err != nil || addr.Port() == 0 || addr.Addr().Zone() != "" ||
-			addr.Addr().IsUnspecified() || addr.Addr().IsMulticast() {
+		if err != nil {
 			return false
 		}
 		addr = netip.AddrPortFrom(addr.Addr().Unmap(), addr.Port())
-		if input.LAN && !allowedLAN(allows, addr) {
+		if !allowed(addr) {
 			return false
 		}
 		if !seen[addr] {
@@ -168,16 +169,6 @@ func (b *backend) initTLS(trust config.DeviceTrust, input *snapshot.Backend) boo
 	}
 	b.tls.RootCAs, b.tls.ServerName = pool, input.TLS.ServerName
 	return true
-}
-
-func allowedLAN(allows []config.LANBackend, addr netip.AddrPort) bool {
-	for _, allow := range allows {
-		prefix, err := netip.ParsePrefix(allow.CIDR)
-		if err == nil && prefix.Contains(addr.Addr()) && slices.Contains(allow.Ports, addr.Port()) {
-			return true
-		}
-	}
-	return false
 }
 
 func (b *backend) available() bool {

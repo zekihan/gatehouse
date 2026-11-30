@@ -98,11 +98,40 @@ func testSnapshot(port uint16, options config.Port, host snapshot.Host) *snapsho
 			Hosts: map[string]config.Host{
 				fixtureHost: {Namespace: "ns", Ports: []uint16{port}, Protection: "public"},
 			},
+			LANBackends: listedBackends(host),
 		},
 		DataPlane: &snapshot.DataPlane{Ports: map[uint16]map[string]snapshot.Host{
 			port: {fixtureHost: host},
 		}},
 	}
+}
+
+// listedBackends grants each test server address and port, as an operator
+// lists a LAN backend. Test servers listen on loopback, outside any cluster
+// network.
+func listedBackends(host snapshot.Host) []config.LANBackend {
+	backends := []*snapshot.Backend{host.Passthrough}
+	for _, route := range host.Routes {
+		backends = append(backends, route.Backend)
+		for _, weighted := range route.Backends {
+			backends = append(backends, weighted.Backend)
+		}
+	}
+	var listed []config.LANBackend
+	for _, backend := range backends {
+		if backend == nil {
+			continue
+		}
+		for _, value := range append([]string{backend.ClusterIP}, backend.Endpoints...) {
+			if addr, err := netip.ParseAddrPort(value); err == nil {
+				listed = append(listed, config.LANBackend{
+					CIDR:  netip.PrefixFrom(addr.Addr(), addr.Addr().BitLen()).String(),
+					Ports: []uint16{addr.Port()},
+				})
+			}
+		}
+	}
+	return listed
 }
 
 func TestRedirectAndProxyProtocol(t *testing.T) {
@@ -414,6 +443,44 @@ func doRequest(t *testing.T, client *http.Client, req *http.Request) (int, strin
 	return resp.StatusCode, string(body), resp.Header
 }
 
+// The data plane repeats the controller's address check before it dials.
+func TestBackendAddressesNeedOperatorNetworks(t *testing.T) {
+	cfg := &config.Config{
+		ClusterNetworks: config.ClusterNetworks{
+			Pods:     []string{"10.42.0.0/16", "fd12:3456:789a:4200::/56"},
+			Services: []string{"10.43.0.0/16"},
+		},
+		LANBackends: []config.LANBackend{{CIDR: "192.168.2.50/32", Ports: []uint16{8006}}},
+	}
+	for _, tc := range []struct {
+		name      string
+		endpoints []string
+		clusterIP string
+		want      bool
+	}{
+		{name: "pods", endpoints: []string{"10.42.1.5:8080", "[fd12:3456:789a:4205::12]:8080"}, want: true},
+		{name: "listed LAN", endpoints: []string{"192.168.2.50:8006"}, want: true},
+		{name: "unlisted LAN", endpoints: []string{"10.42.1.5:8080", "192.168.2.1:80"}},
+		{name: "unlisted LAN port", endpoints: []string{"192.168.2.50:22"}},
+		{name: "Service network endpoint", endpoints: []string{"10.43.0.10:53"}},
+		{name: "loopback", endpoints: []string{"127.0.0.1:8080"}},
+		{name: "link-local", endpoints: []string{"169.254.169.254:80"}},
+		{name: "mapped LAN", endpoints: []string{"[::ffff:192.168.2.1]:80"}},
+		{name: "ClusterIP", clusterIP: "10.43.12.7:80", want: true},
+		{name: "pod as ClusterIP", clusterIP: "10.42.1.5:80"},
+		{name: "LAN ClusterIP", clusterIP: "192.168.2.1:80"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := &snapshot.Backend{
+				Service: "tenant/app", Port: 80, Endpoints: tc.endpoints, ClusterIP: tc.clusterIP,
+			}
+			if got := newBackend(cfg, input, snapshot.Deadlines{}, false) != nil; got != tc.want {
+				t.Fatalf("backend accepted=%t, want %t", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestBackendSelectionAndTrust(t *testing.T) {
 	tlsPolicy := &snapshot.BackendTLS{ServerName: "webhook.test", CAPEM: []byte("broken")}
 	pair, _ := makeCertificate(t)
@@ -445,7 +512,6 @@ func TestBackendSelectionAndTrust(t *testing.T) {
 				Port:        8080,
 				TLSRequired: true,
 				TLS:         tc.tls,
-				LAN:         true,
 				Endpoints: []string{
 					"192.0.2.1:8080",
 					"192.0.2.1:8080",
