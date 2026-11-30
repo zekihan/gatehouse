@@ -326,7 +326,9 @@ func (b *backend) reverseProxy(
 			pr.Out.URL.Host = state.target.addr.String()
 			pr.Out.URL.RawQuery = pr.In.URL.RawQuery
 			for header, values := range pr.In.Header {
-				if stringsHasOwnedPrefix(header) {
+				if framingHeaderAlias(header) {
+					delete(pr.Out.Header, header)
+				} else if stringsHasOwnedPrefix(header) {
 					pr.Out.Header[header] = values
 				}
 			}

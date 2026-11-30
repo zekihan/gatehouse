@@ -424,6 +424,48 @@ func TestRouteHeadersAndRewrites(t *testing.T) {
 	}
 }
 
+func TestProxyDropsFramingHeaderAliases(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for _, name := range []string{"Content_Length", "Transfer_Encoding", "Proxy_Custom"} {
+			if len(r.Header.Values(name)) != 0 {
+				t.Errorf("backend received %q", name)
+			}
+		}
+		if got := r.Header.Get("X_Custom"); got != "kept" {
+			t.Errorf("backend received X_Custom = %q, want kept", got)
+		}
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(upstream.Close)
+	pair, _ := makeCertificate(t)
+	s := testSnapshot(8443, config.Port{Identity: "direct"}, snapshot.Host{
+		Certificate: pair,
+		Routes: []snapshot.Route{{
+			Name: "root", Path: "/",
+			Backend: &snapshot.Backend{
+				Service:   "ns/app",
+				Port:      80,
+				Endpoints: []string{strings.TrimPrefix(upstream.URL, "http://")},
+			},
+			RequestHeaders: snapshot.HeaderFilter{Set: map[string]string{"Proxy_Custom": "marker"}},
+		}},
+	})
+	p := New(Options{})
+	if err := p.Update(s); err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
+	r.Host = fixtureHost
+	r.Header.Set("Content_Length", "marker")
+	r.Header.Set("Transfer_Encoding", "marker")
+	r.Header.Set("X_Custom", "kept")
+	w := httptest.NewRecorder()
+	p.serveRequest(8443, "", w, r)
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want %d", w.Code, http.StatusNoContent)
+	}
+}
+
 func testClient(t *testing.T, l net.Listener, roots *x509.CertPool) *http.Client {
 	t.Helper()
 	transport := &http.Transport{

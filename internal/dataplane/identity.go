@@ -160,10 +160,22 @@ func (s *compiled) stripHeaders(h http.Header) {
 		h.Del("Upgrade")
 	}
 	for name := range h {
-		if s.reserved(name) {
+		if s.reserved(name) || framingHeaderAlias(name) {
 			delete(h, name)
 		}
 	}
+}
+
+func framingHeaderAlias(name string) bool {
+	if !strings.Contains(name, "_") {
+		return false
+	}
+	folded := config.FoldHeader(name)
+	switch folded {
+	case "content-length", "transfer-encoding", "keep-alive":
+		return true
+	}
+	return strings.HasPrefix(folded, "proxy-")
 }
 
 func deleteHeader(h http.Header, folded string) {
