@@ -106,14 +106,7 @@ func StripCookies(header http.Header) {
 			kept = append(kept, line)
 			continue
 		}
-		var parts []string
-		for part := range strings.SplitSeq(line, ";") {
-			name, _, _ := strings.Cut(part, "=")
-			if !strings.HasPrefix(strings.TrimSpace(name), cookiePrefix) {
-				parts = append(parts, part)
-			}
-		}
-		if remaining := strings.TrimSpace(strings.Join(parts, ";")); remaining != "" {
+		if remaining := stripCookieLine(line); remaining != "" {
 			kept = append(kept, remaining)
 		}
 	}
@@ -122,6 +115,32 @@ func StripCookies(header http.Header) {
 	} else {
 		header["Cookie"] = kept
 	}
+}
+
+func stripCookieLine(line string) string {
+	var kept strings.Builder
+	start := 0
+	separator := byte(';')
+	for end := 0; end <= len(line); end++ {
+		if end < len(line) && line[end] != ';' && line[end] != ',' {
+			continue
+		}
+		part := line[start:end]
+		name, _, _ := strings.Cut(part, "=")
+		if strings.HasPrefix(strings.TrimSpace(name), cookiePrefix) {
+			separator = ';'
+		} else {
+			if kept.Len() > 0 {
+				kept.WriteByte(separator)
+			}
+			kept.WriteString(part)
+			if end < len(line) {
+				separator = line[end]
+			}
+		}
+		start = end + 1
+	}
+	return strings.TrimSpace(kept.String())
 }
 
 // ReservedCookieName reports whether a cookie name uses Gatehouse's reserved prefix.
