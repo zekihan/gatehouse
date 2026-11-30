@@ -5,15 +5,17 @@ import (
 	"time"
 
 	"github.com/zekihan/gatehouse/internal/config"
+	"github.com/zekihan/gatehouse/internal/dependencytls"
 )
 
 // DataPlane contains resolved inputs. The controller must publish it as
 // immutable and include every dependency used to produce it in the digest.
 type DataPlane struct {
-	Ports       map[uint16]map[string]Host   `json:"ports,omitempty"`
-	Hosts       map[string]Host              `json:"hosts"`
-	EdgeSecrets map[string]map[string]string `json:"edgeSecrets,omitempty"`
-	OIDCSecrets map[string]string            `json:"oidcSecrets,omitempty"`
+	Ports          map[uint16]map[string]Host        `json:"ports,omitempty"`
+	Hosts          map[string]Host                   `json:"hosts"`
+	EdgeSecrets    map[string]map[string]string      `json:"edgeSecrets,omitempty"`
+	OIDCSecrets    map[string]string                 `json:"oidcSecrets,omitempty"`
+	ForwardAuthTLS map[string]dependencytls.Material `json:"forwardAuthTLS,omitempty"`
 }
 
 // Host is keyed by the exact registry hostname. A missing certificate or

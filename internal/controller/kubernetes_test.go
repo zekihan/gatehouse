@@ -116,6 +116,11 @@ func (c *testCluster) bootstrap() {
 	c.label("allowed")
 	c.operatorConfig(c.operator)
 	c.ca, c.anchor = testCertificate(c.t, "", true)
+	bundle := &corev1.ConfigMap{Data: map[string]string{caKey: string(c.ca)}}
+	bundle.Name = "gatehouse-dependency-ca"
+	_, err := c.core.ConfigMaps(defaultNamespace).
+		Create(c.t.Context(), bundle, metav1.CreateOptions{})
+	check(c.t, err)
 	c.secret(defaultNamespace, "mtls-clients-v1-trust", map[string][]byte{caKey: c.ca})
 	c.secret(
 		defaultNamespace,

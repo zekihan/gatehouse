@@ -31,9 +31,25 @@ The optional management listener serves `GET /metrics` and `GET /state`. See the
 The conformance tests
 generate both input files and their disposable certificates.
 
+### Forward-auth transport
+
+Each forward-auth class uses HTTPS with server certificate and hostname
+verification. `caConfigMap` selects a private PEM bundle in `ca.crt` and
+`clientCertSecret` optionally selects a PEM `tls.crt` and `tls.key`.
+Kubernetes resolves these names in the operator ConfigMap's namespace. Grant
+the controller get, list and watch access by resource name. File snapshots
+supply the corresponding bytes in `forwardAuthTLS`, keyed by class.
+Omit `caConfigMap` to use the system roots. For disposable local endpoints,
+`allowInsecureLoopback: true` permits HTTP to a literal loopback IP.
+
 ### CrowdSec and shared limits
 
 Both serving commands accept `--crowdsec-lapi` and `--crowdsec-key-file`.
+LAPI uses verified HTTPS. Set `--crowdsec-ca-file` to select a private
+PEM bundle and optionally set `--crowdsec-client-cert-file` and
+`--crowdsec-client-key-file` together for mutual TLS. Gatehouse reads these
+files at startup. `--crowdsec-allow-insecure-loopback` permits HTTP to a
+literal loopback IP for disposable local endpoints.
 Use Gatehouse's dedicated bouncer key. With `defaults.crowdsec` enabled,
 readiness requires a complete LAPI snapshot. A failed refresh leaves the last
 set in service until decisions individually expire. Each replica polls the full

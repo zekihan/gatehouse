@@ -106,6 +106,7 @@ rules:
 - apiGroups:
   - ""
   resourceNames:
+  - gatehouse-dependency-ca
   - gatehouse-operator
   resources:
   - configmaps

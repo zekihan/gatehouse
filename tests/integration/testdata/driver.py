@@ -43,6 +43,7 @@ def snapshot(legacy, root):
     for key, value in legacy["forwardAuth"].items():
         operator["forwardAuthClasses"][key] = {
             "address": value["address"],
+            "allowInsecureLoopback": urlsplit(value["address"]).scheme == "http",
             "requestHeaders": value["authRequestHeaders"],
             "stripAfter": value["stripAfterAuth"],
             "maxResponseBytes": value["maxResponseBodyBytes"],
@@ -138,6 +139,7 @@ def main():
         os.environ["GATEHOUSE_BINARY"], "serve", "--config", str(cfg),
         "--snapshot", str(snap), "--bind", ip, "--metrics", bench["metricsListen"],
         "--crowdsec-lapi", bench["crowdsec"]["lapiUrl"], "--crowdsec-key-file", str(key_file),
+        "--crowdsec-allow-insecure-loopback",
         "--ready-route", f"https://{ready_host}:{port}/health",
         "--ready-route-ca-file", str(root / "certs" / "server-root.crt"),
     ]

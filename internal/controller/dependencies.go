@@ -17,6 +17,15 @@ type requirement struct {
 	keyset   bool
 }
 
+func forwardAuthReady(snap *snapshot.Snapshot) bool {
+	for name, class := range snap.Config.ForwardAuthClasses {
+		if _, err := class.TLSConfig(snap.DataPlane.ForwardAuthTLS[name]); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
 func requiredWatches(op key, cfg *config.Config) (map[key]requirement, map[key]bool) {
 	bootstrapID := key{secrets, op.namespace, bootstrapSecret}
 	required := map[key]requirement{
@@ -41,6 +50,14 @@ func requiredWatches(op key, cfg *config.Config) (map[key]requirement, map[key]b
 		req := required[id]
 		req.ca = true
 		required[id] = req
+	}
+	for _, class := range cfg.ForwardAuthClasses {
+		if class.CAConfigMap != "" {
+			named[key{configMaps, op.namespace, class.CAConfigMap}] = true
+		}
+		if class.ClientCertSecret != "" {
+			named[key{secrets, op.namespace, class.ClientCertSecret}] = true
+		}
 	}
 	for _, port := range cfg.Ports {
 		if port.EdgeSecret != nil && len(port.EdgeSecret.Keys) != 0 {

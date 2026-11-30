@@ -6,9 +6,11 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	corev1 "k8s.io/api/core/v1"
 	gateway "sigs.k8s.io/gateway-api/apis/v1"
 
 	"github.com/zekihan/gatehouse/internal/config"
+	"github.com/zekihan/gatehouse/internal/dependencytls"
 	"github.com/zekihan/gatehouse/internal/snapshot"
 )
 
@@ -89,11 +91,37 @@ func compile(
 		listeners: make(map[key][]attachment), caWatches: make(map[key]bool),
 	}
 	c.bootstrapInputs()
+	c.forwardAuthInputs()
 	c.compileListeners()
 	c.backend = newBackendIndex(objects)
 	c.compileRoutes()
 	c.recordPolicyStatuses()
 	return c.finish()
+}
+
+func (c *compiler) forwardAuthInputs() {
+	c.data.ForwardAuthTLS = make(map[string]dependencytls.Material)
+	for name, class := range c.cfg.ForwardAuthClasses {
+		var material dependencytls.Material
+		if class.CAConfigMap != "" {
+			id := key{configMaps, c.op.namespace, class.CAConfigMap}
+			c.useNamed(id)
+			if bundle, ok := decode[corev1.ConfigMap](
+				c.objects.get(id.resource, id.namespace, id.name),
+			); ok {
+				material.CA = []byte(bundle.Data[caKey])
+			}
+		}
+		if class.ClientCertSecret != "" {
+			id := key{secrets, c.op.namespace, class.ClientCertSecret}
+			c.useNamed(id)
+			values, _ := secretValues(c.objects.get(id.resource, id.namespace, id.name))
+			material.Cert, material.Key = values[corev1.TLSCertKey], values[corev1.TLSPrivateKeyKey]
+		}
+		if class.CAConfigMap != "" || class.ClientCertSecret != "" {
+			c.data.ForwardAuthTLS[name] = material
+		}
+	}
 }
 
 func (c *compiler) bootstrapInputs() {

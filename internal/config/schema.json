@@ -151,6 +151,9 @@
       "required": ["address", "requestHeaders", "stripAfter", "maxResponseBytes"],
       "properties": {
         "address": {"type": "string", "minLength": 1, "pattern": "^https?://", "format": "uri"},
+        "caConfigMap": {"type": "string", "maxLength": 253, "pattern": "^[a-z0-9]+(?:[-.][a-z0-9]+)*$"},
+        "clientCertSecret": {"type": "string", "maxLength": 253, "pattern": "^[a-z0-9]+(?:[-.][a-z0-9]+)*$"},
+        "allowInsecureLoopback": {"type": "boolean"},
         "requestHeaders": {
           "type": "array",
           "minItems": 0,

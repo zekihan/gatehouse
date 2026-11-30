@@ -89,7 +89,7 @@ type compiled struct {
 	ports               map[uint16]*edgePort
 	registry            map[string]config.Host
 	edgeHeaders         map[string]bool
-	forwardAuth         map[string]config.ForwardAuthClass
+	forwardAuth         map[string]forwardAuth
 	oidc                map[string]*oidclogin.Class
 	compression         config.Compression
 	logQueryAllowlist   []string
@@ -148,7 +148,8 @@ func (p *Plane) Update(input *snapshot.Snapshot) error {
 	}
 	next := &compiled{
 		digest: input.Digest, ports: make(map[uint16]*edgePort), registry: input.Config.Hosts,
-		edgeHeaders: make(map[string]bool), forwardAuth: input.Config.ForwardAuthClasses,
+		edgeHeaders:         make(map[string]bool),
+		forwardAuth:         make(map[string]forwardAuth, len(input.Config.ForwardAuthClasses)),
 		compression:         input.Config.Defaults.Compression,
 		logQueryAllowlist:   slices.Clone(input.Config.AccessLogQueryAllowlist),
 		deviceTLSExceptions: len(input.Config.DeviceTrust.Exceptions),
@@ -173,6 +174,7 @@ func (p *Plane) Update(input *snapshot.Snapshot) error {
 		}
 		next.ports[number] = port
 	}
+	next.compileForwardAuth(input)
 	next.compileHosts(input, old)
 	p.state.Store(next)
 	if old != nil {

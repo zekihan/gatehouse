@@ -256,10 +256,33 @@ func (c *sourceConn) verify(r *http.Request, host *edgeHost) [][]*x509.Certifica
 	return chains
 }
 
-var authTransport = &http.Transport{
-	DisableCompression:    true,
-	ResponseHeaderTimeout: defaultDeadline,
-	TLSHandshakeTimeout:   defaultDeadline,
+type forwardAuth struct {
+	config.ForwardAuthClass
+
+	transport *http.Transport
+}
+
+func (s *compiled) compileForwardAuth(input *snapshot.Snapshot) {
+	for name, class := range input.Config.ForwardAuthClasses {
+		if err := class.ValidateEndpoint(); err != nil {
+			continue
+		}
+		// Named watches can still be initializing or the material can have
+		// been removed. Keep the class unavailable until it has all its inputs.
+		tlsConfig, err := class.TLSConfig(input.DataPlane.ForwardAuthTLS[name])
+		if err != nil {
+			continue
+		}
+		transport := &http.Transport{
+			DisableCompression:    true,
+			ResponseHeaderTimeout: defaultDeadline,
+			TLSHandshakeTimeout:   defaultDeadline,
+			TLSClientConfig:       tlsConfig,
+			IdleConnTimeout:       90 * time.Second,
+		}
+		s.forwardAuth[name] = forwardAuth{class, transport}
+		s.transports = append(s.transports, transport)
+	}
 }
 
 type authResult struct {
@@ -303,7 +326,7 @@ func (s *compiled) forward(
 	}
 	probe.Header.Set("X-Forwarded-Uri", r.RequestURI)
 	probe.Header.Set("X-Forwarded-Method", r.Method)
-	if !checkForwardResponse(w, probe, cfg.MaxResponseBytes) {
+	if !checkForwardResponse(w, probe, cfg.MaxResponseBytes, cfg.transport) {
 		return authResult{}, false
 	}
 	result := authResult{strip: cfg.StripAfter}
@@ -312,8 +335,10 @@ func (s *compiled) forward(
 	return result, true
 }
 
-func checkForwardResponse(w http.ResponseWriter, probe *http.Request, maxBytes int) bool {
-	resp, err := authTransport.RoundTrip(probe)
+func checkForwardResponse(
+	w http.ResponseWriter, probe *http.Request, maxBytes int, transport *http.Transport,
+) bool {
+	resp, err := transport.RoundTrip(probe)
 	if err == nil {
 		defer resp.Body.Close()
 		var n int64

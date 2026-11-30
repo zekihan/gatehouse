@@ -21,12 +21,15 @@ import (
 
 	"github.com/zekihan/gatehouse/internal/crowdsec"
 	"github.com/zekihan/gatehouse/internal/dataplane"
+	"github.com/zekihan/gatehouse/internal/dependencytls"
 	"github.com/zekihan/gatehouse/internal/limiter"
 	"github.com/zekihan/gatehouse/internal/observability"
 )
 
 type policyFlags struct {
 	lapi, lapiKey                   string
+	lapiCA, lapiCert, lapiCertKey   string
+	lapiAllowInsecureLoopback       bool
 	discover, gossipBind, advertise string
 	gossipName, incarnation, keyDir string
 	readyRoute, readyCA             string
@@ -35,6 +38,21 @@ type policyFlags struct {
 func (p *policyFlags) register(flags *flag.FlagSet) {
 	flags.StringVar(&p.lapi, "crowdsec-lapi", "", "CrowdSec LAPI base URL")
 	flags.StringVar(&p.lapiKey, "crowdsec-key-file", "", "mounted CrowdSec bouncer key")
+	flags.StringVar(&p.lapiCA, "crowdsec-ca-file", "", "PEM CA bundle for CrowdSec LAPI")
+	flags.StringVar(
+		&p.lapiCert,
+		"crowdsec-client-cert-file",
+		"",
+		"PEM client certificate for CrowdSec LAPI",
+	)
+	flags.StringVar(
+		&p.lapiCertKey,
+		"crowdsec-client-key-file",
+		"",
+		"PEM client private key for CrowdSec LAPI",
+	)
+	flags.BoolVar(&p.lapiAllowInsecureLoopback, "crowdsec-allow-insecure-loopback", false,
+		"allow HTTP to a literal loopback CrowdSec LAPI address")
 	flags.StringVar(&p.discover, "gossip-discover", "", "headless gossip Service DNS name and port")
 	flags.StringVar(
 		&p.gossipBind,
@@ -71,10 +89,14 @@ func (p *policyFlags) start(ctx context.Context, stderr io.Writer) (edgePolicies
 		return policies, nil, errors.New("CrowdSec requires both a LAPI URL and a key file")
 	}
 	if p.lapi != "" {
+		material, err := p.lapiTLSMaterial()
+		if err != nil {
+			return policies, nil, err
+		}
 		bouncer, err := crowdsec.New(p.lapi, func() (string, error) {
 			data, err := os.ReadFile(p.lapiKey)
 			return string(bytes.TrimSpace(data)), err
-		})
+		}, crowdsec.TLSOptions{Material: material, AllowInsecureLoopback: p.lapiAllowInsecureLoopback})
 		if err != nil {
 			return policies, nil, err
 		}
@@ -113,6 +135,35 @@ func (p *policyFlags) start(ctx context.Context, stderr io.Writer) (edgePolicies
 		cancel()
 		workers.Wait()
 	}, nil
+}
+
+func (p *policyFlags) lapiTLSMaterial() (dependencytls.Material, error) {
+	var material dependencytls.Material
+	if (p.lapiCert == "") != (p.lapiCertKey == "") {
+		return material, errors.New("CrowdSec requires both a client certificate and a client key")
+	}
+	for _, file := range []struct {
+		path  string
+		label string
+		data  *[]byte
+	}{
+		{p.lapiCA, "CA bundle", &material.CA},
+		{p.lapiCert, "client certificate", &material.Cert},
+		{p.lapiCertKey, "client key", &material.Key},
+	} {
+		if file.path == "" {
+			continue
+		}
+		data, err := os.ReadFile(file.path)
+		if err != nil {
+			return material, fmt.Errorf("read CrowdSec LAPI %s: %w", file.label, err)
+		}
+		if len(bytes.TrimSpace(data)) == 0 {
+			return material, fmt.Errorf("CrowdSec LAPI %s is empty", file.label)
+		}
+		*file.data = data
+	}
+	return material, nil
 }
 
 func readGossipKeys(dir string) ([][]byte, error) {
