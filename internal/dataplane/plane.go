@@ -92,6 +92,7 @@ type compiled struct {
 	forwardAuth         map[string]config.ForwardAuthClass
 	oidc                map[string]*oidclogin.Class
 	compression         config.Compression
+	logQueryAllowlist   []string
 	deviceTLSExceptions int
 	defaults            config.Defaults
 	transports          []*http.Transport
@@ -148,6 +149,7 @@ func (p *Plane) Update(input *snapshot.Snapshot) error {
 		digest: input.Digest, ports: make(map[uint16]*edgePort), registry: input.Config.Hosts,
 		edgeHeaders: make(map[string]bool), forwardAuth: input.Config.ForwardAuthClasses,
 		compression:         input.Config.Defaults.Compression,
+		logQueryAllowlist:   slices.Clone(input.Config.AccessLogQueryAllowlist),
 		deviceTLSExceptions: len(input.Config.DeviceTrust.Exceptions),
 		defaults:            input.Config.Defaults,
 		oidc:                make(map[string]*oidclogin.Class, len(input.Config.AuthClasses)),

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 )
@@ -191,7 +192,12 @@ func (p *Plane) writeAccess(entry accessEntry) {
 		return
 	}
 	entry.RequestID = fmt.Sprintf("%x-%x", entry.Time.UnixNano(), p.metrics.ids.Add(1))
-	entry.Query, entry.Referer = redactedQuery(entry.Query), redactedReferer(entry.Referer)
+	var allowlist []string
+	if state := p.state.Load(); state != nil {
+		allowlist = state.logQueryAllowlist
+	}
+	entry.Query = redactedQuery(entry.Query, allowlist)
+	entry.Referer = redactedReferer(entry.Referer, allowlist)
 	p.logMu.Lock()
 	defer p.logMu.Unlock()
 	if err := json.NewEncoder(p.opts.AccessLog).Encode(entry); err != nil {
@@ -199,7 +205,7 @@ func (p *Plane) writeAccess(entry accessEntry) {
 	}
 }
 
-func redactedQuery(raw string) string {
+func redactedQuery(raw string, allowlist []string) string {
 	if raw == "" {
 		return ""
 	}
@@ -218,18 +224,26 @@ func redactedQuery(raw string) string {
 			continue
 		}
 		result.WriteByte('=')
-		switch strings.ToLower(decoded) {
-		case "code", "state", "id_token", "access_token", "token", "x-amz-signature",
-			"x-amz-credential", "x-amz-security-token", "signature", "awsaccesskeyid":
-			result.WriteString("[redacted]")
-		default:
+		if slices.Contains(allowlist, decoded) && !alwaysRedactedQueryName(decoded) {
 			result.WriteString(value)
+		} else {
+			result.WriteString("[redacted]")
 		}
 	}
 	return result.String()
 }
 
-func redactedReferer(value string) string {
+func alwaysRedactedQueryName(name string) bool {
+	switch strings.ToLower(name) {
+	case "rd", "code", "state", "id_token", "access_token", "token", "x-amz-signature",
+		"x-amz-credential", "x-amz-security-token", "signature", "awsaccesskeyid":
+		return true
+	default:
+		return false
+	}
+}
+
+func redactedReferer(value string, allowlist []string) string {
 	if value == "" {
 		return ""
 	}
@@ -238,6 +252,6 @@ func redactedReferer(value string) string {
 		return "[redacted]"
 	}
 	u.User, u.Fragment, u.RawFragment = nil, "", ""
-	u.RawQuery = redactedQuery(u.RawQuery)
+	u.RawQuery = redactedQuery(u.RawQuery, allowlist)
 	return u.String()
 }

@@ -32,6 +32,7 @@ type logCase struct {
 var sensitiveParameters = []string{
 	"code", "state", "id_token", "access_token", "token", "X-Amz-Signature",
 	"X-Amz-Credential", "X-Amz-Security-Token", "Signature", "AWSAccessKeyId",
+	"rd",
 }
 
 func TestAccessLogRedaction(t *testing.T) {
@@ -65,6 +66,11 @@ func TestAccessLogRedaction(t *testing.T) {
 	host.Namespace = "app"
 	s.Config.Hosts[fixtureHost] = host
 	s.Config.Ports[redirectPort] = config.Port{Identity: "direct", Mode: redirectMode}
+	allowlist := append([]string{"safe"}, sensitiveParameters...)
+	for _, name := range sensitiveParameters {
+		allowlist = append(allowlist, strings.ToUpper(name))
+	}
+	s.Config.AccessLogQueryAllowlist = allowlist
 	var logs bytes.Buffer
 	p := New(Options{AccessLog: &logs})
 	if err := p.Update(s); err != nil {
@@ -75,7 +81,8 @@ func TestAccessLogRedaction(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			mixed := strings.ToUpper(name)
 			encoded := fmt.Sprintf("%%%02x%s", mixed[0], mixed[1:])
-			query := name + "=disposable-original;" + encoded + "=disposable-encoded&safe=visible"
+			query := name + "=disposable-original;" + encoded + "=disposable-encoded" +
+				"&safe=visible&%73afe=two%20words&Safe=disposable-case&other=disposable-unknown"
 			referer := "https://user:disposable-userinfo@origin.test/path?" + query + "#disposable-fragment"
 			tests := []logCase{
 				{name: "full", path: "/ok", route: "app/full", port: tlsPort, status: 200},
@@ -106,7 +113,8 @@ func TestAccessLogRedaction(t *testing.T) {
 			}
 			for _, tc := range tests {
 				t.Run(tc.name, func(t *testing.T) {
-					wantQuery := name + "=[redacted]&" + encoded + "=[redacted]&safe=visible"
+					wantQuery := name + "=[redacted]&" + encoded + "=[redacted]" +
+						"&safe=visible&%73afe=two%20words&Safe=[redacted]&other=[redacted]"
 					logs.Reset()
 					checkAccessLog(t, p, &logs, tc, query, referer, wantQuery)
 				})
@@ -179,14 +187,29 @@ func checkRedactedEntry(t *testing.T, logs *bytes.Buffer, tc logCase, wantQuery 
 
 func TestMalformedLogInputs(t *testing.T) {
 	for _, query := range []string{"safe=visible&bad%zz=value", "bad%=value&code=disposable"} {
-		if got := redactedQuery(query); got != "[redacted]" {
+		if got := redactedQuery(query, nil); got != "[redacted]" {
 			t.Errorf("malformed query escaped redaction: %q", got)
 		}
 	}
 	for _, referer := range []string{"https:opaque?code=disposable", "https://example.test/%zz?code=disposable"} {
-		if got := redactedReferer(referer); got != "[redacted]" {
+		if got := redactedReferer(referer, nil); got != "[redacted]" {
 			t.Errorf("malformed or opaque referer escaped redaction: %q", got)
 		}
+	}
+}
+
+func TestQueryValuesRedactedByDefault(t *testing.T) {
+	query := "custom=fixture-one&%63ustom=fixture-two&X-Amz-Algorithm=AWS4-HMAC-SHA256" +
+		"&X-Amz-Credential=fixture-key&X-Amz-Signature=fixture-signature" +
+		"&rd=" + url.QueryEscape("https://return.test/?custom=fixture-three") + "&flag"
+	want := "custom=[redacted]&%63ustom=[redacted]&X-Amz-Algorithm=[redacted]" +
+		"&X-Amz-Credential=[redacted]&X-Amz-Signature=[redacted]&rd=[redacted]&flag"
+	var logs bytes.Buffer
+	p := New(Options{AccessLog: &logs})
+	p.writeAccess(accessEntry{Query: query, Referer: "/from?" + query})
+	entry := readAccess(t, logs.Bytes())
+	if entry.Query != want || entry.Referer != "/from?"+want {
+		t.Fatalf("query or referer redaction failed: %+v", entry)
 	}
 }
 

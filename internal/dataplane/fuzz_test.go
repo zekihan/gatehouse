@@ -104,11 +104,11 @@ func FuzzQueryRedaction(f *testing.F) {
 	f.Fuzz(func(t *testing.T, extra, value string) {
 		secret := url.QueryEscape("synthetic-redaction-marker:" + value)
 		query := "X-Amz-Signature=" + secret + "&other=" + url.QueryEscape(extra)
-		redacted := redactedQuery(query)
-		if !strings.HasPrefix(redacted, "X-Amz-Signature=[redacted]&") {
-			t.Fatal("sensitive query field was not redacted")
+		redacted := redactedQuery(query, nil)
+		if redacted != "X-Amz-Signature=[redacted]&other=[redacted]" {
+			t.Fatal("query values were not redacted")
 		}
-		if redactedQuery(redacted) != redacted {
+		if redactedQuery(redacted, nil) != redacted {
 			t.Fatal("query redaction is not idempotent")
 		}
 	})
