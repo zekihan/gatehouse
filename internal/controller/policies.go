@@ -30,7 +30,7 @@ func newRoutePolicyIndex(objects Objects) routePolicyIndex {
 		for _, ref := range p.Spec.TargetRefs {
 			if ref.Group == gatewayGroup && ref.Kind == httpRoutes.kind {
 				id := target{p.Namespace, ref.Name, ref.SectionName}
-				index[id] = append(index[id], binding[policy.RoutePolicySpec]{obj, p.Spec})
+				addPolicyBinding(index, id, obj, p.Spec)
 			}
 		}
 	}
