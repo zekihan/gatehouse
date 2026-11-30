@@ -120,6 +120,7 @@ func applyAuth(route *snapshot.Route, host config.Host, auth *policy.Auth) bool 
 		if exception.ForwardAuth == auth.ForwardAuth &&
 			matchesExact(route, []string{exception.Path}, exception.Methods) {
 			route.ForwardAuth = auth.ForwardAuth
+			route.Rewrite = nil
 			return true
 		}
 	}
