@@ -42,8 +42,8 @@ type jwksCache struct {
 
 func (c *jwksCache) VerifySignature(ctx context.Context, token string) ([]byte, error) {
 	// The IDTokenVerifier has already checked the issuer's signing algorithm policy.
-	jws, err := jose.ParseSigned(token, signingAlgorithms)
-	if err != nil || len(jws.Signatures) != 1 {
+	jws, err := jose.ParseSignedCompact(token, signingAlgorithms)
+	if err != nil {
 		return nil, errToken
 	}
 	kid := jws.Signatures[0].Header.KeyID
