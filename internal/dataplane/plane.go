@@ -201,7 +201,13 @@ func (s *compiled) compileHosts(input *snapshot.Snapshot, old *compiled) {
 			if !ok || registry.Protection == "deny" || !slices.Contains(registry.Ports, number) {
 				continue
 			}
-			compiled := s.compileHost(input.Config, name, registry, host)
+			compiled := s.compileHost(
+				input.Config,
+				name,
+				registry,
+				host,
+				input.DataPlane.AffinityKeys,
+			)
 			compiled.fence = newFence(input.Config, number, port, registry, host)
 			compiled.authKey = compiled.fence.authKey
 			compiled.snapshotDigest = s.digest
@@ -240,6 +246,7 @@ func (s *compiled) compileHost(
 	name string,
 	registry config.Host,
 	input snapshot.Host,
+	keys snapshot.AffinityKeys,
 ) *edgeHost {
 	h := new(edgeHost)
 	if input.Passthrough != nil {
@@ -247,7 +254,13 @@ func (s *compiled) compileHost(
 			len(registry.Exceptions) == 0 &&
 			len(registry.Delegate) == 0 &&
 			input.Certificate == nil {
-			h.passthrough = newBackend(cfg, input.Passthrough, snapshot.Deadlines{}, true)
+			h.passthrough = newBackend(
+				cfg,
+				input.Passthrough,
+				snapshot.Deadlines{},
+				true,
+				snapshot.AffinityKeys{},
+			)
 		}
 		return h
 	}
@@ -259,7 +272,7 @@ func (s *compiled) compileHost(
 		return h
 	}
 	for _, rule := range input.Routes {
-		r := s.compileRoute(cfg, registry, rule)
+		r := s.compileRoute(cfg, registry, rule, keys)
 		h.routes = append(h.routes, r)
 	}
 	sortRoutes(h.routes)

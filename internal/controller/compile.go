@@ -131,6 +131,13 @@ func (c *compiler) bootstrapInputs() {
 		c.objects.get(bootstrap.resource, bootstrap.namespace, bootstrap.name),
 	); ok {
 		c.data.OIDCSecrets = oidcSecrets(c.cfg.AuthClasses, values)
+		keys := snapshot.AffinityKeys{
+			Current:  decodeBootstrapKey(values[affinityCurrent]),
+			Previous: decodeBootstrapKey(values[affinityPrevious]),
+		}
+		if keys.Current != nil && keys.Previous != nil {
+			c.data.AffinityKeys = keys
+		}
 	}
 	for _, profile := range c.cfg.ClientCertProfiles {
 		c.useNamed(key{secrets, c.op.namespace, profile.CASecret})

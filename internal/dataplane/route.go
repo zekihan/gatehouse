@@ -47,7 +47,12 @@ func makeMatchers(in []snapshot.Match, canonicalize func(string) string) ([]matc
 	return out, true
 }
 
-func (s *compiled) compileRoute(cfg *config.Config, host config.Host, rule snapshot.Route) *route {
+func (s *compiled) compileRoute(
+	cfg *config.Config,
+	host config.Host,
+	rule snapshot.Route,
+	keys snapshot.AffinityKeys,
+) *route {
 	r := &route{rule: rule}
 	if r.rule.Path == "" {
 		r.rule.Path = "/"
@@ -63,10 +68,10 @@ func (s *compiled) compileRoute(cfg *config.Config, host config.Host, rule snaps
 		r.mtls = compileMTLS(host, rule)
 	}
 	if len(rule.Backends) == 0 {
-		r.addBackend(s, cfg, rule.Backend, 1)
+		r.addBackend(s, cfg, rule.Backend, 1, keys)
 	} else {
 		for _, b := range rule.Backends {
-			r.addBackend(s, cfg, b.Backend, b.Weight)
+			r.addBackend(s, cfg, b.Backend, b.Weight, keys)
 		}
 	}
 	return r

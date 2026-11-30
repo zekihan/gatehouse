@@ -28,7 +28,8 @@ func TestReservedStickyCookieIsNotInstalled(t *testing.T) {
 	input := &snapshot.Backend{
 		Service: "ns/app", Port: 80, Endpoints: []string{"127.0.0.1:9"}, StickyCookie: "app-sticky",
 	}
-	ordinary := newBackend(cfg, input, snapshot.Deadlines{}, false)
+	keys := snapshot.AffinityKeys{Current: make([]byte, 32)}
+	ordinary := newBackend(cfg, input, snapshot.Deadlines{}, false, keys)
 	if ordinary == nil || ordinary.cookie != "app-sticky" {
 		t.Fatal("ordinary sticky cookie backend was rejected")
 	}
@@ -36,7 +37,7 @@ func TestReservedStickyCookieIsNotInstalled(t *testing.T) {
 		"__Secure-gatehouse-session-user", "__sEcUrE-GATEHOUSE-fixture", "__Secure-gatehouse-",
 	} {
 		input.StickyCookie = name
-		if reserved := newBackend(cfg, input, snapshot.Deadlines{}, false); reserved != nil {
+		if reserved := newBackend(cfg, input, snapshot.Deadlines{}, false, keys); reserved != nil {
 			t.Errorf("reserved sticky cookie %q was installed on a backend", name)
 		}
 	}

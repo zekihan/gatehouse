@@ -17,6 +17,11 @@ type requirement struct {
 	keyset   bool
 }
 
+const (
+	affinityCurrent  = "affinity-current"
+	affinityPrevious = "affinity-previous"
+)
+
 func forwardAuthReady(snap *snapshot.Snapshot) bool {
 	for name, class := range snap.Config.ForwardAuthClasses {
 		if _, err := class.TLSConfig(snap.DataPlane.ForwardAuthTLS[name]); err != nil {
@@ -36,6 +41,8 @@ func requiredWatches(op key, cfg *config.Config) (map[key]requirement, map[key]b
 			"cookie-admin-previous",
 			"cookie-user-current",
 			"cookie-user-previous",
+			affinityCurrent,
+			affinityPrevious,
 			"gossip-current",
 			"gossip-previous",
 			"crowdsec-lapi-key",
@@ -94,14 +101,23 @@ func validBootstrapKey(name string, data []byte) bool {
 		"cookie-admin-previous",
 		"cookie-user-current",
 		"cookie-user-previous",
+		affinityCurrent,
+		affinityPrevious,
 		"gossip-current",
 		"gossip-previous",
 	}
 	if !slices.Contains(fields, name) {
 		return true
 	}
+	return decodeBootstrapKey(data) != nil
+}
+
+func decodeBootstrapKey(data []byte) []byte {
 	key, err := base64.StdEncoding.DecodeString(string(data))
-	return err == nil && len(key) == 32
+	if err != nil || len(key) != 32 {
+		return nil
+	}
+	return key
 }
 
 func (c *compiler) certificateWatches(parent key, cfg *config.Config) map[key]bool {
