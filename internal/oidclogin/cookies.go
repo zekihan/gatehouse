@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 )
@@ -120,5 +121,25 @@ func StripCookies(header http.Header) {
 		header.Del("Cookie")
 	} else {
 		header["Cookie"] = kept
+	}
+}
+
+// StripSetCookies prevents backend responses from setting Gatehouse cookies.
+func StripSetCookies(header http.Header) {
+	cookies := header.Values("Set-Cookie")
+	if len(cookies) == 0 {
+		return
+	}
+	kept := slices.DeleteFunc(cookies, func(line string) bool {
+		pair, _, _ := strings.Cut(line, ";")
+		name, _, ok := strings.Cut(pair, "=")
+		name = strings.TrimSpace(name)
+		return ok && len(name) >= len(cookiePrefix) &&
+			strings.EqualFold(name[:len(cookiePrefix)], cookiePrefix)
+	})
+	if len(kept) == 0 {
+		header.Del("Set-Cookie")
+	} else {
+		header["Set-Cookie"] = kept
 	}
 }
