@@ -1,4 +1,5 @@
 # Complete version of the operator configuration example in the Gatehouse design.
+accessLogQueryAllowlist: []
 ports:
   8443: {identity: direct}
   8445: {identity: proxyProtocol, trustedCIDRs: [10.42.0.0/16, 'fd12:3456:789a:4200::/56']}

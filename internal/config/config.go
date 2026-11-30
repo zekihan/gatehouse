@@ -26,6 +26,8 @@ type Config struct {
 	AuthClasses        map[string]AuthClass         `json:"authClasses"`
 	DeviceTrust        DeviceTrust                  `json:"deviceTrust"`
 	Defaults           Defaults                     `json:"defaults"`
+
+	AccessLogQueryAllowlist []string `json:"accessLogQueryAllowlist,omitempty"`
 }
 
 type Port struct {

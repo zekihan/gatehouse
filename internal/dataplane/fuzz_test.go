@@ -2,6 +2,7 @@ package dataplane
 
 import (
 	"bytes"
+	"fmt"
 	"net/http"
 	"net/url"
 	"path"
@@ -103,13 +104,19 @@ func FuzzQueryRedaction(f *testing.F) {
 	f.Add("view=grid", "value with separators &=;")
 	f.Fuzz(func(t *testing.T, extra, value string) {
 		secret := url.QueryEscape("synthetic-redaction-marker:" + value)
-		query := "X-Amz-Signature=" + secret + "&other=" + url.QueryEscape(extra)
-		redacted := redactedQuery(query)
-		if !strings.HasPrefix(redacted, "X-Amz-Signature=[redacted]&") {
-			t.Fatal("sensitive query field was not redacted")
-		}
-		if redactedQuery(redacted) != redacted {
-			t.Fatal("query redaction is not idempotent")
+		other := url.QueryEscape(extra)
+		for _, name := range sensitiveParameters {
+			encoded := fmt.Sprintf("%%%02X%s", name[0], name[1:])
+			for _, key := range []string{name, encoded} {
+				query := key + "=" + secret + "&other=" + other
+				redacted := redactedQuery(query, nil)
+				if redacted != key+"=[redacted]&other=[redacted]" {
+					t.Fatalf("query values for %s and other were not redacted", key)
+				}
+				if redactedQuery(redacted, nil) != redacted {
+					t.Fatal("query redaction is not idempotent")
+				}
+			}
 		}
 	})
 }
