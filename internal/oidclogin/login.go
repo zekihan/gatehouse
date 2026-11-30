@@ -2,6 +2,7 @@
 package oidclogin
 
 import (
+	"crypto/sha256"
 	"crypto/subtle"
 	"errors"
 	"mime"
@@ -60,9 +61,10 @@ func NewClass(
 	transport http.RoundTripper,
 	old *Class,
 ) *Class {
-	secret := secrets["oidc-"+name+"-client-secret"]
-	current := decodeKey(secrets["cookie-"+name+"-current"])
-	previousValue := secrets["cookie-"+name+"-previous"]
+	names := credentialNames(name)
+	secret := secrets[names[0]]
+	current := decodeKey(secrets[names[1]])
+	previousValue := secrets[names[2]]
 	previous := decodeKey(previousValue)
 	if secret == "" || current == nil || (previousValue != "" && previous == nil) {
 		return nil
@@ -93,13 +95,32 @@ func NewClass(
 	}
 }
 
-// Authorize returns true only for requests that can be forwarded to the app.
+func credentialNames(name string) [3]string {
+	return [3]string{
+		"oidc-" + name + "-client-secret", "cookie-" + name + "-current",
+		"cookie-" + name + "-previous",
+	}
+}
+
+// CredentialDigest identifies the client secret and cookie keys of a class
+// without exposing them, so their rotation can retire open sessions.
+func CredentialDigest(name string, secrets map[string]string) [32]byte {
+	hash := sha256.New()
+	for _, key := range credentialNames(name) {
+		value := sha256.Sum256([]byte(secrets[key]))
+		hash.Write(value[:])
+	}
+	return [32]byte(hash.Sum(nil))
+}
+
+// Authorize returns true only for requests that can be forwarded to the app,
+// together with the session's hard expiry.
 func (c *Class) Authorize(
 	w http.ResponseWriter,
 	r *http.Request,
 	host, path string,
 	now time.Time,
-) bool {
+) (time.Time, bool) {
 	switch {
 	case c == nil:
 		authError(w, http.StatusServiceUnavailable)
@@ -112,7 +133,7 @@ func (c *Class) Authorize(
 	default:
 		return c.authorizeSession(w, r, host, now)
 	}
-	return false
+	return time.Time{}, false
 }
 
 func (c *Class) Callback(w http.ResponseWriter, r *http.Request, host, path string, now time.Time) {
@@ -149,32 +170,32 @@ func (c *Class) authorizeSession(
 	r *http.Request,
 	host string,
 	now time.Time,
-) bool {
+) (time.Time, bool) {
 	var session session
 	navigate := navigation(r)
 	if c.openCookie(r, sessionCookie, &session) && now.Before(session.IssuedAt.Add(c.hard)) &&
 		!session.IssuedAt.After(now.Add(time.Minute)) {
 		if !c.permits(session.Groups) {
 			authError(w, http.StatusForbidden)
-			return false
+			return time.Time{}, false
 		}
 		if !navigate || now.Before(session.IssuedAt.Add(c.soft)) {
 			r.Header.Set("X-Auth-Request-User", session.User)
 			r.Header.Set("X-Auth-Request-Email", session.Email)
 			r.Header.Set("X-Auth-Request-Groups", strings.Join(session.Groups, ","))
-			return true
+			return session.IssuedAt.Add(c.hard), true
 		}
 	}
 	if !navigate {
 		authError(w, http.StatusUnauthorized)
-		return false
+		return time.Time{}, false
 	}
 	target := url.URL{
 		Scheme: "https", Host: host, Path: r.URL.Path, RawPath: r.URL.RawPath,
 		RawQuery: r.URL.RawQuery, ForceQuery: r.URL.ForceQuery,
 	}
 	c.start(w, r, target.String(), now)
-	return false
+	return time.Time{}, false
 }
 
 func navigation(r *http.Request) bool {

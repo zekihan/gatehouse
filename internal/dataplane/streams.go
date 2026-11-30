@@ -9,14 +9,17 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/zekihan/gatehouse/internal/config"
+	"github.com/zekihan/gatehouse/internal/oidclogin"
 	"github.com/zekihan/gatehouse/internal/snapshot"
 )
 
-// A host fence owns the streams for one port and hostname. Routing and
-// attachment changes retire the fence. A trust-only change rechecks the
-// authenticated streams and lets those still authorized continue.
+// A host fence owns every proxied request and stream for one port and
+// hostname. Routing, attachment and authentication class changes retire the
+// fence. A trust-only change rechecks the authenticated streams and lets those
+// still authorized continue. Route endpoint changes do not retire it.
 type hostFence struct {
 	key           [32]byte
 	mu            sync.Mutex
@@ -37,12 +40,15 @@ type authenticatedStream struct {
 	route    int
 	request  *http.Request
 	cancel   context.CancelFunc
+	expiry   *time.Timer
 }
 
 func newFence(
 	cfg *config.Config, number uint16, port *edgePort, registry config.Host, host snapshot.Host,
+	oidcSecrets map[string]string,
 ) *hostFence {
 	var authKey [32]byte
+	host = withoutEndpoints(host)
 	if isMTLS(registry.Protection) {
 		var err error
 		authKey, err = authenticationKey(cfg, registry, host)
@@ -50,11 +56,19 @@ func newFence(
 			return &hostFence{revoked: true}
 		}
 		host.ClientCA = nil
-		host.Routes = slices.Clone(host.Routes)
 		for i := range host.Routes {
 			host.Routes[i].MTLS = nil
 		}
 		registry.Identities, registry.IdentityConstraints = nil, nil
+	}
+	var authClass *config.AuthClass
+	var credentials [32]byte
+	// Validated hosts name an auth class only for oidc and oidcCallback.
+	if _, name, ok := strings.Cut(registry.Protection, ":"); ok && !isMTLS(registry.Protection) {
+		if class, ok := cfg.AuthClasses[name]; ok {
+			authClass = &class
+		}
+		credentials = oidclogin.CredentialDigest(name, oidcSecrets)
 	}
 	input := struct {
 		Host        snapshot.Host                      `json:"host"`
@@ -62,12 +76,14 @@ func newFence(
 		Port        config.Port                        `json:"port"`
 		EdgeSecrets [][32]byte                         `json:"edgeSecrets"`
 		ForwardAuth map[string]config.ForwardAuthClass `json:"forwardAuth"`
+		AuthClass   *config.AuthClass                  `json:"authClass"`
+		Credentials [32]byte                           `json:"credentials"`
 		Trust       config.DeviceTrust                 `json:"trust"`
 		Cluster     config.ClusterNetworks             `json:"cluster"`
 		LAN         []config.LANBackend                `json:"lan"`
 	}{
-		host, registry, cfg.Ports[number], port.hashes, cfg.ForwardAuthClasses, cfg.DeviceTrust,
-		cfg.ClusterNetworks, cfg.LANBackends,
+		host, registry, cfg.Ports[number], port.hashes, cfg.ForwardAuthClasses, authClass,
+		credentials, cfg.DeviceTrust, cfg.ClusterNetworks, cfg.LANBackends,
 	}
 	data, err := json.Marshal(input)
 	if err != nil {
@@ -76,6 +92,31 @@ func newFence(
 		return &hostFence{revoked: true}
 	}
 	return &hostFence{key: sha256.Sum256(data), authKey: authKey}
+}
+
+// withoutEndpoints drops route endpoint addresses, which follow pod readiness
+// and rollouts. Open requests keep their established upstream connection.
+// The service, port, trust and operator network inputs stay in the key.
+func withoutEndpoints(host snapshot.Host) snapshot.Host {
+	host.Routes = slices.Clone(host.Routes)
+	for i := range host.Routes {
+		route := &host.Routes[i]
+		route.Backend = backendWithoutEndpoints(route.Backend)
+		route.Backends = slices.Clone(route.Backends)
+		for j := range route.Backends {
+			route.Backends[j].Backend = backendWithoutEndpoints(route.Backends[j].Backend)
+		}
+	}
+	return host
+}
+
+func backendWithoutEndpoints(backend *snapshot.Backend) *snapshot.Backend {
+	if backend == nil {
+		return nil
+	}
+	view := *backend
+	view.Endpoints = nil
+	return &view
 }
 
 func authenticationKey(
@@ -98,8 +139,15 @@ func authenticationKey(
 	return sha256.Sum256(data), err
 }
 
-func (f *hostFence) track(ctx context.Context) (context.Context, func()) {
-	ctx, cancel := context.WithCancel(ctx)
+// track registers a request or stream. A non-zero expiry ends it when the
+// credential that authorized it expires.
+func (f *hostFence) track(ctx context.Context, expires time.Time) (context.Context, func()) {
+	var cancel context.CancelFunc
+	if expires.IsZero() {
+		ctx, cancel = context.WithCancel(ctx)
+	} else {
+		ctx, cancel = context.WithDeadline(ctx, expires)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.revoked {
@@ -137,21 +185,24 @@ func (f *hostFence) revoke() {
 }
 
 func (h *edgeHost) trackRequest(
-	ctx context.Context, r *http.Request, route *route, identity streamIdentity,
+	ctx context.Context, r *http.Request, route *route, identity streamIdentity, expires time.Time,
 ) (context.Context, func()) {
 	if identity.name == "" {
-		return h.fence.track(ctx)
+		return h.fence.track(ctx, expires)
 	}
-	return h.fence.trackMTLS(ctx, r, h.authKey, route.position, identity)
+	return h.fence.trackMTLS(ctx, r, h.authKey, route.position, identity, expires)
 }
 
+// trackMTLS indexes a client-certificate stream by identity and anchor. Its
+// expiry follows the accepted chain and moves when a trust change reverifies it.
 func (f *hostFence) trackMTLS(
 	ctx context.Context, r *http.Request, authKey [32]byte, position int, identity streamIdentity,
+	expires time.Time,
 ) (context.Context, func()) {
 	ctx, cancel := context.WithCancel(ctx)
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.revoked || f.authKey != authKey {
+	if f.revoked || f.authKey != authKey || !time.Now().Before(expires) {
 		cancel()
 		return ctx, cancel
 	}
@@ -163,10 +214,12 @@ func (f *hostFence) trackMTLS(
 	}
 	stream := &authenticatedStream{
 		identity: identity, route: position, request: probe.WithContext(ctx), cancel: cancel,
+		expiry: time.AfterFunc(time.Until(expires), cancel),
 	}
 	f.index(stream)
 	return ctx, func() {
 		f.mu.Lock()
+		stream.expiry.Stop()
 		group := f.authenticated[stream.identity]
 		delete(group, stream)
 		if len(group) == 0 {
@@ -207,13 +260,14 @@ func (f *hostFence) refreshAuthentication(host *edgeHost) {
 			probe := stream.request.WithContext(stream.request.Context())
 			probe.Header = make(http.Header)
 			decision := &discardPolicyResponse{make(http.Header)}
-			if identity, allowed := authorizeMTLS(
+			if identity, expires, allowed := authorizeMTLS(
 				decision,
 				probe,
 				host.routes[stream.route].mtls,
 				host,
 			); allowed {
 				stream.identity = identity
+				stream.expiry.Reset(time.Until(expires))
 				f.index(stream)
 			} else {
 				stream.cancel()

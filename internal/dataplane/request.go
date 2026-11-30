@@ -159,9 +159,10 @@ func (p *Plane) applyPolicies(
 		return
 	}
 	var identity streamIdentity
+	var expires time.Time
 	if isMTLS(registry.Protection) {
 		var allowed bool
-		identity, allowed = authorizeMTLS(w, req, route.mtls, host)
+		identity, expires, allowed = authorizeMTLS(w, req, route.mtls, host)
 		if !allowed {
 			record.deny = "mtls_policy"
 			return
@@ -212,23 +213,31 @@ func (p *Plane) applyPolicies(
 		path,
 		auth,
 		identity,
+		earliest(expires, auth.expires),
 	)
 }
 
+// earliest returns the earlier credential expiry. Zero means none.
+func earliest(a, b time.Time) time.Time {
+	if a.IsZero() || (!b.IsZero() && b.Before(a)) {
+		return b
+	}
+	return a
+}
+
+// proxyAuthorized registers every proxied request with the host fence, so a
+// snapshot that revokes the route or the credential ends it in both directions.
 func (p *Plane) proxyAuthorized(state *compiled, deny *config.Deny, host *edgeHost, route *route,
 	w *responseWriter, req *http.Request, record *requestRecord, path string, auth authResult,
-	identity streamIdentity,
+	identity streamIdentity, expires time.Time,
 ) {
-	if identity.name != "" || req.Header.Get("Upgrade") != "" {
-		ctx, finish := host.trackRequest(req.Context(), req, route, identity)
-		defer finish()
-		if ctx.Err() != nil {
-			reject(w, record, "snapshot_replaced", http.StatusServiceUnavailable)
-			return
-		}
-		req = req.WithContext(ctx)
+	ctx, finish := host.trackRequest(req.Context(), req, route, identity, expires)
+	defer finish()
+	if ctx.Err() != nil {
+		reject(w, record, "snapshot_replaced", http.StatusServiceUnavailable)
+		return
 	}
-	p.proxyRequest(state, deny, route, w, req, record, path, auth)
+	p.proxyRequest(state, deny, route, w, req.WithContext(ctx), record, path, auth)
 }
 
 func authorizeForwardedMTLS(header http.Header, policy *snapshot.MTLSPolicy) {

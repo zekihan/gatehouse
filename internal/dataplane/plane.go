@@ -208,7 +208,8 @@ func (s *compiled) compileHosts(input *snapshot.Snapshot, old *compiled) {
 				host,
 				input.DataPlane.AffinityKeys,
 			)
-			compiled.fence = newFence(input.Config, number, port, registry, host)
+			compiled.fence = newFence(input.Config, number, port, registry, host,
+				input.DataPlane.OIDCSecrets)
 			compiled.authKey = compiled.fence.authKey
 			compiled.snapshotDigest = s.digest
 			previous := old.host(number, name)
