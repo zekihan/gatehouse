@@ -128,7 +128,6 @@ func (c *compiler) servicePort(
 	plan := &snapshot.Backend{
 		Service: svc.Namespace + "/" + svc.Name,
 		Port:    portNumber(port.Port),
-		LAN:     len(svc.Spec.Selector) == 0,
 	}
 	var settings policy.BackendPolicySpec
 	var dial time.Duration
@@ -150,12 +149,12 @@ func (c *compiler) servicePort(
 		return backendPlan{failure: failure}
 	}
 	if settings.ClusterIP {
-		plan.ClusterIP = c.clusterAddress(svc, plan, settings.AddressFamily)
+		plan.ClusterIP = c.clusterAddress(svc, port.Name, plan.Port, settings.AddressFamily)
 		if plan.ClusterIP == "" {
 			return backendPlan{failure: "InvalidClusterIP"}
 		}
 	} else {
-		plan.Endpoints = c.endpoints(svc, port.Name, plan, settings.AddressFamily)
+		plan.Endpoints = c.endpoints(svc, port.Name, settings.AddressFamily)
 	}
 	return backendPlan{backend: plan, dial: dial}
 }
@@ -291,44 +290,69 @@ func (c *compiler) deviceException(plan *snapshot.Backend) bool {
 
 func (c *compiler) clusterAddress(
 	svc *corev1.Service,
-	plan *snapshot.Backend,
+	name string,
+	port uint16,
 	family string,
 ) string {
+	if !c.proxiedEndpointsAllowed(svc, name, family) {
+		return ""
+	}
 	addresses := svc.Spec.ClusterIPs
 	if len(addresses) == 0 {
 		addresses = []string{svc.Spec.ClusterIP}
 	}
 	for _, address := range addresses {
 		ip, ok := parseAddress(address, family)
-		if ok && (!plan.LAN || c.allowLAN(ip, plan.Port)) {
-			return netip.AddrPortFrom(ip, plan.Port).String()
+		if target := netip.AddrPortFrom(ip, port); ok && c.cfg.AllowsClusterIP(target) {
+			return target.String()
 		}
 	}
 	return ""
 }
 
-func (c *compiler) endpoints(
-	svc *corev1.Service,
-	name string,
-	plan *snapshot.Backend,
-	family string,
-) []string {
-	id := target{namespace: svc.Namespace, name: svc.Name}
-	var addresses []string
-	for _, obj := range c.backend.slices[id] {
-		c.useObject(endpointSlices, obj)
-		slice, ok := decode[discovery.EndpointSlice](obj)
-		if !ok || slice.AddressType != endpointFamily(family) ||
-			!sliceBelongsToService(slice, svc, plan.LAN) {
+// proxiedEndpointsAllowed checks what kube-proxy may forward a ClusterIP to:
+// every address in every slice labeled for the Service, whatever its owner or
+// readiness.
+func (c *compiler) proxiedEndpointsAllowed(svc *corev1.Service, name, family string) bool {
+	for _, slice := range c.serviceSlices(svc, family) {
+		port, ok := endpointPort(slice.Ports, name)
+		if !ok {
 			continue
 		}
+		for _, endpoint := range slice.Endpoints {
+			for _, address := range endpoint.Addresses {
+				ip, ok := parseAddress(address, family)
+				if !ok || !c.cfg.AllowsEndpoint(netip.AddrPortFrom(ip, port)) {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+func (c *compiler) endpoints(svc *corev1.Service, name, family string) []string {
+	var addresses []string
+	for _, slice := range c.serviceSlices(svc, family) {
 		port, ok := endpointPort(slice.Ports, name)
-		if ok {
-			addresses = c.appendEndpoints(addresses, slice.Endpoints, port, plan.LAN, family)
+		if ok && sliceBelongsToService(slice, svc) {
+			addresses = c.appendEndpoints(addresses, slice.Endpoints, port, family)
 		}
 	}
 	slices.Sort(addresses)
 	return slices.Compact(addresses)
+}
+
+func (c *compiler) serviceSlices(svc *corev1.Service, family string) []*discovery.EndpointSlice {
+	var found []*discovery.EndpointSlice
+	for _, obj := range c.backend.slices[target{namespace: svc.Namespace, name: svc.Name}] {
+		c.useObject(endpointSlices, obj)
+		if slice, ok := decode[discovery.EndpointSlice](obj); ok &&
+			slice.AddressType == endpointFamily(family) {
+			found = append(found, slice)
+		}
+	}
+	return found
 }
 
 func endpointFamily(family string) discovery.AddressType {
@@ -338,22 +362,15 @@ func endpointFamily(family string) discovery.AddressType {
 	return discovery.AddressTypeIPv4
 }
 
-func sliceBelongsToService(
-	slice *discovery.EndpointSlice,
-	svc *corev1.Service,
-	selectorless bool,
-) bool {
-	ownerFound := false
+// sliceBelongsToService skips slices left by an earlier Service with the same
+// name. It grants nothing: every address is still checked.
+func sliceBelongsToService(slice *discovery.EndpointSlice, svc *corev1.Service) bool {
 	for _, owner := range slice.OwnerReferences {
-		if owner.Kind != "Service" {
-			continue
-		}
-		if owner.Name != svc.Name || owner.UID != svc.UID {
+		if owner.Kind == "Service" && (owner.Name != svc.Name || owner.UID != svc.UID) {
 			return false
 		}
-		ownerFound = true
 	}
-	return ownerFound || selectorless
+	return true
 }
 
 func endpointPort(ports []discovery.EndpointPort, name string) (uint16, bool) {
@@ -373,7 +390,6 @@ func (c *compiler) appendEndpoints(
 	out []string,
 	endpoints []discovery.Endpoint,
 	port uint16,
-	lan bool,
 	family string,
 ) []string {
 	for _, endpoint := range endpoints {
@@ -383,8 +399,8 @@ func (c *compiler) appendEndpoints(
 		}
 		for _, address := range endpoint.Addresses {
 			ip, ok := parseAddress(address, family)
-			if ok && (!lan || c.allowLAN(ip, port)) {
-				out = append(out, netip.AddrPortFrom(ip, port).String())
+			if target := netip.AddrPortFrom(ip, port); ok && c.cfg.AllowsEndpoint(target) {
+				out = append(out, target.String())
 			}
 		}
 	}
@@ -395,16 +411,6 @@ func parseAddress(address, family string) (netip.Addr, bool) {
 	ip, err := netip.ParseAddr(address)
 	return ip, err == nil && ip.Zone() == "" && !ip.Is4In6() &&
 		ip.Is4() == (endpointFamily(family) == discovery.AddressTypeIPv4)
-}
-
-func (c *compiler) allowLAN(ip netip.Addr, port uint16) bool {
-	for _, rule := range c.cfg.LANBackends {
-		cidr, err := netip.ParsePrefix(rule.CIDR)
-		if err == nil && cidr.Contains(ip) && slices.Contains(rule.Ports, port) {
-			return true
-		}
-	}
-	return false
 }
 
 func validToken(value string) bool {

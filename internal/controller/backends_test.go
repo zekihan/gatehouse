@@ -1,0 +1,326 @@
+package controller
+
+import (
+	"slices"
+	"testing"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+
+	corev1 "k8s.io/api/core/v1"
+	discovery "k8s.io/api/discovery/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	ktypes "k8s.io/apimachinery/pkg/types"
+	gateway "sigs.k8s.io/gateway-api/apis/v1"
+
+	"github.com/zekihan/gatehouse/internal/config"
+	policy "github.com/zekihan/gatehouse/internal/policy/v1alpha1"
+	"github.com/zekihan/gatehouse/internal/snapshot"
+)
+
+const backendNamespace = "tenant"
+
+// A tenant that can write a Service and an EndpointSlice must not make the
+// edge dial an address the operator did not allow. A selector and a matching
+// owner reference are tenant-controlled and prove nothing about the address.
+func TestEndpointSliceOutsideOperatorNetworks(t *testing.T) {
+	t.Parallel()
+	cfg := &config.Config{
+		LANBackends: []config.LANBackend{{CIDR: "192.168.2.50/32", Ports: []uint16{8006}}},
+	}
+	svc := backendService(map[string]string{"app": "tenant"}, "10.43.0.20")
+	objects := backendObjects(t, svc, backendSlice(svc, "tenant-manual", discovery.AddressTypeIPv4,
+		80, true, "192.168.2.1"))
+	plan := resolveBackend(t, cfg, objects, 80)
+	if plan.failure != "" || len(plan.backend.Endpoints) != 0 {
+		t.Fatalf("endpoint outside operator networks accepted: %+v %q",
+			plan.backend, plan.failure)
+	}
+}
+
+func TestBackendAddressesIgnoreTenantProvenance(t *testing.T) {
+	t.Parallel()
+	cfg := &config.Config{
+		ClusterNetworks: config.ClusterNetworks{
+			Pods:     []string{"10.42.0.0/16", "fd12:3456:789a:4200::/56"},
+			Services: []string{"10.43.0.0/16", "fd12:3456:789a:4300::/112"},
+		},
+		LANBackends: []config.LANBackend{{CIDR: "192.168.2.50/32", Ports: []uint16{8006}}},
+	}
+	selector := map[string]string{"app": "tenant"}
+	outside := []string{
+		"192.168.2.1", "192.168.2.50", "10.43.0.10", "127.0.0.1", "169.254.169.254", "0.0.0.0",
+	}
+	for _, tc := range []struct {
+		name      string
+		selector  map[string]string
+		clusterIP string
+		port      int32
+		policy    *policy.BackendPolicySpec
+		slices    func(*corev1.Service) []any
+		endpoints []string
+		cluster   string
+		failure   string
+	}{
+		{
+			name:     "selector",
+			selector: selector,
+			slices: func(svc *corev1.Service) []any {
+				return []any{backendSlice(svc, "owned", discovery.AddressTypeIPv4, 80, true,
+					append([]string{"10.42.1.5"}, outside...)...)}
+			},
+			endpoints: []string{"10.42.1.5:80"},
+		},
+		{
+			name:     "unowned slice beside a selector",
+			selector: selector,
+			slices: func(svc *corev1.Service) []any {
+				return []any{
+					backendSlice(svc, "owned", discovery.AddressTypeIPv4, 80, true, "10.42.1.5"),
+					backendSlice(svc, "manual", discovery.AddressTypeIPv4, 80, false,
+						append([]string{"10.42.1.6"}, outside...)...),
+				}
+			},
+			endpoints: []string{"10.42.1.5:80", "10.42.1.6:80"},
+		},
+		{
+			name: "selectorless",
+			slices: func(svc *corev1.Service) []any {
+				return []any{backendSlice(svc, "manual", discovery.AddressTypeIPv4, 80, false,
+					append([]string{"10.42.1.5"}, outside...)...)}
+			},
+			endpoints: []string{"10.42.1.5:80"},
+		},
+		{
+			name: "selectorless listed LAN",
+			port: 8006,
+			slices: func(svc *corev1.Service) []any {
+				return []any{backendSlice(svc, "manual", discovery.AddressTypeIPv4, 8006, false,
+					"192.168.2.50", "192.168.2.51")}
+			},
+			endpoints: []string{"192.168.2.50:8006"},
+		},
+		{
+			name: "earlier Service",
+			slices: func(svc *corev1.Service) []any {
+				stale := backendSlice(svc, "stale", discovery.AddressTypeIPv4, 80, true, "10.42.1.5")
+				stale.OwnerReferences[0].UID = "earlier-uid"
+				return []any{stale}
+			},
+		},
+		{
+			name:     "IPv6",
+			selector: selector,
+			policy:   &policy.BackendPolicySpec{AddressFamily: "IPv6"},
+			slices: func(svc *corev1.Service) []any {
+				return []any{
+					backendSlice(svc, "v4", discovery.AddressTypeIPv4, 80, true, "10.42.1.5"),
+					backendSlice(svc, "v6", discovery.AddressTypeIPv6, 80, true,
+						"fd12:3456:789a:4205::12", "fd12:3456:789a:4300::a", "2001:db8::1",
+						"::1", "fe80::1"),
+				}
+			},
+			endpoints: []string{"[fd12:3456:789a:4205::12]:80"},
+		},
+		{
+			name:     "ClusterIP",
+			selector: selector,
+			policy:   &policy.BackendPolicySpec{ClusterIP: true},
+			slices: func(svc *corev1.Service) []any {
+				return []any{
+					backendSlice(svc, "owned", discovery.AddressTypeIPv4, 80, true, "10.42.1.5"),
+					backendSlice(svc, "v6", discovery.AddressTypeIPv6, 80, true, "2001:db8::1"),
+				}
+			},
+			cluster: "10.43.0.20:80",
+		},
+		{
+			name:     "ClusterIP forwarding outside",
+			selector: selector,
+			policy:   &policy.BackendPolicySpec{ClusterIP: true},
+			slices: func(svc *corev1.Service) []any {
+				unready := backendSlice(svc, "manual", discovery.AddressTypeIPv4, 80, false,
+					"192.168.2.1")
+				unready.Endpoints[0].Conditions.Ready = nil
+				return []any{
+					backendSlice(svc, "owned", discovery.AddressTypeIPv4, 80, true, "10.42.1.5"),
+					unready,
+				}
+			},
+			failure: "InvalidClusterIP",
+		},
+		{
+			name:      "ClusterIP outside the Service network",
+			selector:  selector,
+			clusterIP: "192.168.2.20",
+			policy:    &policy.BackendPolicySpec{ClusterIP: true},
+			failure:   "InvalidClusterIP",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			clusterIP := tc.clusterIP
+			if clusterIP == "" {
+				clusterIP = "10.43.0.20"
+			}
+			port := tc.port
+			if port == 0 {
+				port = 80
+			}
+			svc := backendService(tc.selector, clusterIP)
+			items := []any{svc}
+			if tc.slices != nil {
+				items = append(items, tc.slices(svc)...)
+			}
+			if tc.policy != nil {
+				spec := *tc.policy
+				spec.TargetRefs = []policy.TargetRef{
+					{Kind: "Service", Name: svc.Name, SectionName: "http"},
+				}
+				items = append(items, &policy.BackendPolicy{
+					APIVersion: policy.Group + "/v1alpha1", Kind: "BackendPolicy",
+					Name: "app", Namespace: backendNamespace,
+					Spec: spec,
+				})
+			}
+			plan := resolveBackend(t, cfg, backendObjects(t, items...), port)
+			if plan.failure != tc.failure {
+				t.Fatalf("failure %q, want %q", plan.failure, tc.failure)
+			}
+			if tc.failure != "" {
+				return
+			}
+			if !slices.Equal(plan.backend.Endpoints, tc.endpoints) ||
+				plan.backend.ClusterIP != tc.cluster {
+				t.Fatalf("endpoints %q clusterIP %q, want %q %q",
+					plan.backend.Endpoints, plan.backend.ClusterIP, tc.endpoints, tc.cluster)
+			}
+		})
+	}
+}
+
+// kube-proxy reads every slice labeled for the Service, so a ClusterIP backend
+// must recompile when any of them changes.
+func TestClusterIPDependsOnEveryServiceSlice(t *testing.T) {
+	t.Parallel()
+	cfg := &config.Config{ClusterNetworks: config.ClusterNetworks{
+		Pods: []string{"10.42.0.0/16"}, Services: []string{"10.43.0.0/16"},
+	}}
+	svc := backendService(map[string]string{"app": "tenant"}, "10.43.0.20")
+	backendPolicy := &policy.BackendPolicy{
+		APIVersion: policy.Group + "/v1alpha1", Kind: "BackendPolicy",
+		Name: "app", Namespace: backendNamespace,
+		Spec: policy.BackendPolicySpec{
+			ClusterIP:  true,
+			TargetRefs: []policy.TargetRef{{Kind: "Service", Name: svc.Name, SectionName: "http"}},
+		},
+	}
+	manual := backendSlice(svc, "manual", discovery.AddressTypeIPv4, 80, false, "10.42.1.6")
+	objects := backendObjects(t, svc, backendPolicy, manual)
+	c := backendCompiler(cfg, objects)
+	if plan := c.backendRef(
+		key{httpRoutes, backendNamespace, "app"},
+		gateway.BackendObjectReference{Name: "app", Port: new(gateway.PortNumber(80))},
+		gateway.ParentReference{Name: "gatehouse"},
+		false,
+	); plan.backend == nil || plan.backend.ClusterIP != "10.43.0.20:80" {
+		t.Fatalf("ClusterIP not resolved: %+v %q", plan.backend, plan.failure)
+	}
+	if _, ok := c.inputs[key{endpointSlices, backendNamespace, manual.Name}]; !ok {
+		t.Fatal("the unowned slice is not a snapshot input")
+	}
+}
+
+func backendCompiler(cfg *config.Config, objects Objects) *compiler {
+	c := &compiler{
+		objects: objects, cfg: cfg, op: key{configMaps, "gatehouse", "gatehouse-operator"},
+		gatewayName: "gatehouse",
+		data:        &snapshot.DataPlane{},
+		statuses:    make(map[key]*objectStatus), inputs: make(map[key]snapshot.Input),
+		listeners: make(map[key][]attachment), caWatches: make(map[key]bool),
+	}
+	c.backend = newBackendIndex(objects)
+	return c
+}
+
+func resolveBackend(t *testing.T, cfg *config.Config, objects Objects, port int32) backendPlan {
+	t.Helper()
+	return backendCompiler(cfg, objects).backendRef(
+		key{httpRoutes, backendNamespace, "app"},
+		gateway.BackendObjectReference{Name: "app", Port: new(port)},
+		gateway.ParentReference{Name: "gatehouse"},
+		false,
+	)
+}
+
+func backendService(selector map[string]string, clusterIPs ...string) *corev1.Service {
+	return &corev1.Service{
+		APIVersion: "v1", Kind: "Service",
+		Name: "app", Namespace: backendNamespace, UID: ktypes.UID("service-uid"),
+		Spec: corev1.ServiceSpec{
+			Selector:   selector,
+			ClusterIP:  clusterIPs[0],
+			ClusterIPs: clusterIPs,
+			Ports: []corev1.ServicePort{
+				{Name: "http", Port: 80, Protocol: corev1.ProtocolTCP},
+				{Name: "admin", Port: 8006, Protocol: corev1.ProtocolTCP},
+			},
+		},
+	}
+}
+
+func backendSlice(
+	svc *corev1.Service,
+	name string,
+	family discovery.AddressType,
+	port int32,
+	owned bool,
+	addresses ...string,
+) *discovery.EndpointSlice {
+	portName := "http"
+	if port == 8006 {
+		portName = "admin"
+	}
+	protocol := corev1.ProtocolTCP
+	ready := true
+	slice := &discovery.EndpointSlice{
+		APIVersion: "discovery.k8s.io/v1", Kind: "EndpointSlice",
+		Name: name, Namespace: svc.Namespace,
+		Labels:      map[string]string{discovery.LabelServiceName: svc.Name},
+		AddressType: family,
+		Ports:       []discovery.EndpointPort{{Name: &portName, Protocol: &protocol, Port: &port}},
+	}
+	if owned {
+		slice.OwnerReferences = []metav1.OwnerReference{{
+			APIVersion: "v1", Kind: "Service", Name: svc.Name, UID: svc.UID,
+		}}
+	}
+	for _, address := range addresses {
+		slice.Endpoints = append(slice.Endpoints, discovery.Endpoint{
+			Addresses:  []string{address},
+			Conditions: discovery.EndpointConditions{Ready: &ready},
+		})
+	}
+	return slice
+}
+
+func backendObjects(t *testing.T, items ...any) Objects {
+	t.Helper()
+	objects := Objects{items: make(map[key]*unstructured.Unstructured)}
+	for _, item := range items {
+		data, err := runtime.DefaultUnstructuredConverter.ToUnstructured(item)
+		if err != nil {
+			t.Fatal(err)
+		}
+		obj := &unstructured.Unstructured{Object: data}
+		res := endpointSlices
+		switch item.(type) {
+		case *corev1.Service:
+			res = services
+		case *policy.BackendPolicy:
+			res = backendPolicies
+		}
+		objects.items[key{res, obj.GetNamespace(), obj.GetName()}] = obj
+	}
+	return objects
+}
