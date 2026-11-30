@@ -10,6 +10,7 @@ import (
 	gateway "sigs.k8s.io/gateway-api/apis/v1"
 
 	"github.com/zekihan/gatehouse/internal/config"
+	"github.com/zekihan/gatehouse/internal/oidclogin"
 	"github.com/zekihan/gatehouse/internal/snapshot"
 )
 
@@ -433,11 +434,19 @@ func (c *compiler) applyFilters(route *snapshot.Route, filters []gateway.HTTPRou
 	for _, filter := range filters {
 		switch string(filter.Type) {
 		case string(gateway.HTTPRouteFilterRequestHeaderModifier):
-			if !c.applyHeaderFilter(&route.RequestHeaders, filter.RequestHeaderModifier) {
+			if !c.applyHeaderFilter(
+				&route.RequestHeaders,
+				filter.RequestHeaderModifier,
+				c.validHeader,
+			) {
 				return false
 			}
 		case string(gateway.HTTPRouteFilterResponseHeaderModifier):
-			if !c.applyHeaderFilter(&route.ResponseHeaders, filter.ResponseHeaderModifier) {
+			if !c.applyHeaderFilter(
+				&route.ResponseHeaders,
+				filter.ResponseHeaderModifier,
+				c.validResponseHeader,
+			) {
 				return false
 			}
 		case string(gateway.HTTPRouteFilterURLRewrite):
@@ -474,6 +483,7 @@ func applyRewrite(route *snapshot.Route, rewrite *gateway.HTTPURLRewriteFilter) 
 func (c *compiler) applyHeaderFilter(
 	out *snapshot.HeaderFilter,
 	filter *gateway.HTTPHeaderFilter,
+	validValue func(name, value string) bool,
 ) bool {
 	if filter == nil {
 		return false
@@ -481,13 +491,13 @@ func (c *compiler) applyHeaderFilter(
 	out.Set = make(map[string]string)
 	out.Add = make(map[string]string)
 	for _, h := range filter.Set {
-		if !c.validHeader(string(h.Name), h.Value) {
+		if !validValue(string(h.Name), h.Value) {
 			return false
 		}
 		out.Set[string(h.Name)] = h.Value
 	}
 	for _, h := range filter.Add {
-		if !c.validHeader(string(h.Name), h.Value) {
+		if !validValue(string(h.Name), h.Value) {
 			return false
 		}
 		out.Add[string(h.Name)] = h.Value
@@ -499,6 +509,11 @@ func (c *compiler) applyHeaderFilter(
 		out.Remove = append(out.Remove, name)
 	}
 	return true
+}
+
+func (c *compiler) validResponseHeader(name, value string) bool {
+	return c.validHeader(name, value) &&
+		(!strings.EqualFold(name, "Set-Cookie") || !oidclogin.ReservedSetCookie(value))
 }
 
 func (c *compiler) validHeader(name, value string) bool {

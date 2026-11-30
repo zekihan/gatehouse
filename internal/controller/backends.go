@@ -11,6 +11,7 @@ import (
 	discovery "k8s.io/api/discovery/v1"
 	gateway "sigs.k8s.io/gateway-api/apis/v1"
 
+	"github.com/zekihan/gatehouse/internal/oidclogin"
 	policy "github.com/zekihan/gatehouse/internal/policy/v1alpha1"
 	"github.com/zekihan/gatehouse/internal/snapshot"
 )
@@ -184,7 +185,8 @@ func useBackendPolicy(
 			return 0, "InvalidDialTimeout"
 		}
 	}
-	if spec.StickyCookie != "" && !validToken(spec.StickyCookie) {
+	if spec.StickyCookie != "" &&
+		(!validToken(spec.StickyCookie) || oidclogin.ReservedCookieName(spec.StickyCookie)) {
 		return 0, "InvalidStickyCookie"
 	}
 	if spec.TLS != "" && spec.TLS != "required" || spec.SNI != "" && spec.TLS != "required" {
