@@ -6,10 +6,13 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/coreos/go-oidc/v3/oidc"
 	"golang.org/x/oauth2"
 )
+
+const idTokenClockSkew = time.Minute
 
 var errToken = errors.New("invalid OIDC token")
 
@@ -49,8 +52,13 @@ func (c *Class) identity(verified *oidc.IDToken) (session, error) {
 		EmailVerified bool     `json:"email_verified"`
 		Groups        []string `json:"groups"`
 		Party         string   `json:"azp"`
+		NotBefore     float64  `json:"nbf"`
+		IssuedAt      float64  `json:"iat"`
 	}
+	latest := time.Now().Add(idTokenClockSkew)
+	latestSeconds := float64(latest.Unix()) + float64(latest.Nanosecond())/float64(time.Second)
 	if verified.Claims(&claims) != nil ||
+		claims.NotBefore > latestSeconds || claims.IssuedAt > latestSeconds ||
 		((len(verified.Audience) != 1 || claims.Party != "") && claims.Party != c.oauth.ClientID) {
 		return session{}, errToken
 	}
