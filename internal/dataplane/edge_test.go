@@ -101,6 +101,30 @@ func assertCloudflareIP(t *testing.T, p *edgePort, r *http.Request, code int, ip
 	}
 }
 
+func TestStripFramingHeaderAliases(t *testing.T) {
+	headers := http.Header{
+		"Transfer_Encoding":  {"marker"},
+		"cOnTeNt_LeNgTh":     {"marker"},
+		"Keep_Alive":         {"marker"},
+		"Proxy_Connection":   {"marker"},
+		"Proxy-Custom_Field": {"marker"},
+		"Content-Length":     {"12"},
+		"X_custom_field":     {"kept"},
+	}
+	state := &compiled{}
+	state.stripHeaders(headers)
+	for _, name := range []string{
+		"Transfer_Encoding", "cOnTeNt_LeNgTh", "Keep_Alive", "Proxy_Connection", "Proxy-Custom_Field",
+	} {
+		if _, present := headers[name]; present {
+			t.Errorf("sanitized headers still contain %q", name)
+		}
+	}
+	if headers.Get("Content-Length") != "12" || headers.Get("X_Custom_Field") != "kept" {
+		t.Errorf("sanitized headers lost ordinary fields: %v", headers)
+	}
+}
+
 func TestTLSPassthroughAndRevocation(t *testing.T) {
 	up, upPort := newListener(t)
 	edge, port := newListener(t)
