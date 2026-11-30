@@ -29,6 +29,7 @@ def snapshot(legacy, root):
         "ports": {port: {"identity": "direct"}},
         "hosts": {},
         "dnsGroups": {"none": None},
+        "clusterNetworks": {"pods": ["10.42.0.0/16"], "services": ["10.43.0.0/16"]},
         "lanBackends": [],
         "authClasses": {},
         "clientCertProfiles": {

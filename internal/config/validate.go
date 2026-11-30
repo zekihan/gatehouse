@@ -28,6 +28,11 @@ func (c *Config) validate() error {
 			validateHeaders(prefix+"/stripAfter", class.StripAfter),
 		)
 	}
+	problems = append(
+		problems,
+		validatePrefixes("/clusterNetworks/pods", c.ClusterNetworks.Pods),
+		validatePrefixes("/clusterNetworks/services", c.ClusterNetworks.Services),
+	)
 	for index, backend := range c.LANBackends {
 		problems = append(
 			problems,
