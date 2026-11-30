@@ -40,6 +40,7 @@ type metrics struct {
 	handshakes  map[string]uint64
 	denies      map[string]uint64
 	connections map[uint16]*atomic.Int64
+	gates       map[uint16]*handshakeGate
 }
 
 var latencyBounds = [...]time.Duration{
@@ -118,6 +119,20 @@ func (m *metrics) connectionsFor(port uint16) *atomic.Int64 {
 	return counter
 }
 
+func (m *metrics) gateFor(port uint16) *handshakeGate {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.gates == nil {
+		m.gates = make(map[uint16]*handshakeGate)
+	}
+	gate := m.gates[port]
+	if gate == nil {
+		gate = new(handshakeGate)
+		m.gates[port] = gate
+	}
+	return gate
+}
+
 func (m *metrics) openConnections(port uint16) int64 {
 	m.mu.Lock()
 	counter := m.connections[port]
@@ -169,6 +184,7 @@ func (p *Plane) writeSnapshotMetrics(out io.Writer) {
 		fmt.Fprintf(out, "gatehouse_open_connections{listener=%s} %d\n",
 			observability.Label(listenerName(number)), p.metrics.openConnections(number))
 	}
+	p.writeHandshakeMetrics(out, ports)
 	const expiry = "gatehouse_certificate_expiry_timestamp_seconds"
 	fmt.Fprintln(out, "# TYPE "+expiry+" gauge")
 	for _, number := range ports {
@@ -180,6 +196,28 @@ func (p *Plane) writeSnapshotMetrics(out io.Writer) {
 					observability.Label(listenerName(number)), observability.Label(name),
 					host.tls.Certificates[0].Leaf.NotAfter.Unix())
 			}
+		}
+	}
+}
+
+func (p *Plane) writeHandshakeMetrics(out io.Writer, ports []uint16) {
+	used := make([]int, len(ports))
+	rejected := make([]map[string]uint64, len(ports))
+	for i, number := range ports {
+		used[i], rejected[i] = p.metrics.gateFor(number).snapshot()
+	}
+	fmt.Fprintln(out, "# TYPE gatehouse_handshakes_in_progress gauge")
+	for i, number := range ports {
+		fmt.Fprintf(out, "gatehouse_handshakes_in_progress{listener=%s} %d\n",
+			observability.Label(listenerName(number)), used[i])
+	}
+	const rejections = "gatehouse_handshake_rejections_total"
+	fmt.Fprintln(out, "# TYPE "+rejections+" counter")
+	for i, number := range ports {
+		for _, reason := range handshakeRejections {
+			fmt.Fprintf(out, "%s{listener=%s,reason=%s} %d\n", rejections,
+				observability.Label(listenerName(number)), observability.Label(reason),
+				rejected[i][reason])
 		}
 	}
 }

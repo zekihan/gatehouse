@@ -10,6 +10,7 @@ import (
 	"io"
 	"net"
 	"net/netip"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -18,7 +19,26 @@ import (
 	"golang.org/x/crypto/cryptobyte"
 )
 
-const handshakeTimeout = 10 * time.Second
+// One source may hold a quarter of a listener's preparation slots, so the other
+// three quarters always stay available to other sources.
+const (
+	handshakeTimeout = 10 * time.Second
+	handshakeSlots   = 128
+	sourceHandshakes = handshakeSlots / 4
+)
+
+// handshakeStages holds deadlines measured from accept. A trusted proxy sends
+// its header and a client its ClientHello at once; only the rest of the TLS
+// handshake, which can wait on a client certificate prompt, gets
+// handshakeTimeout.
+type handshakeStages struct {
+	proxyHeader, clientHello time.Duration
+}
+
+var defaultHandshakeStages = handshakeStages{
+	proxyHeader: 3 * time.Second,
+	clientHello: 5 * time.Second,
+}
 
 var proxySignature = []byte("\r\n\r\n\x00\r\nQUIT\n")
 
@@ -236,7 +256,7 @@ type edgeListener struct {
 	done    <-chan struct{}
 	cancel  context.CancelFunc
 	ready   chan net.Conn
-	slots   chan struct{}
+	gate    *handshakeGate
 	stopped chan struct{}
 	err     error
 }
@@ -251,7 +271,7 @@ func wrapListener(
 	ctx, cancel := context.WithCancel(parent)
 	l := &edgeListener{
 		Listener: listener, port: port, mode: mode, proxy: plane, done: ctx.Done(), cancel: cancel,
-		ready: make(chan net.Conn), slots: make(chan struct{}, 128), stopped: make(chan struct{}),
+		ready: make(chan net.Conn), gate: plane.metrics.gateFor(port), stopped: make(chan struct{}),
 	}
 	go l.run(ctx)
 	return l
@@ -285,17 +305,21 @@ func (l *edgeListener) run(ctx context.Context) {
 			l.err = err
 			return
 		}
-		select {
-		case l.slots <- struct{}{}:
-		default:
+		port := l.proxy.state.Load().ports[l.port]
+		if port == nil || port.mode != l.mode {
+			_ = c.Close()
+			continue
+		}
+		slot := l.gate.enter(addrPort(c.RemoteAddr()).Addr())
+		if slot == nil {
 			_ = c.Close()
 			continue
 		}
 		open.Add(1)
 		tracked := &countedConn{Conn: c, open: open}
 		workers.Go(func() {
-			ready, upstream, fence := l.prepare(ctx, tracked)
-			<-l.slots
+			ready, upstream, fence := l.prepare(ctx, tracked, port, slot)
+			slot.leave()
 			if upstream != nil {
 				streamCtx, finish := fence.track(ctx)
 				defer finish()
@@ -313,18 +337,16 @@ func (l *edgeListener) run(ctx context.Context) {
 	}
 }
 
-func (l *edgeListener) prepare(ctx context.Context, c net.Conn) (net.Conn, net.Conn, *hostFence) {
-	state := l.proxy.state.Load()
-	port := state.ports[l.port]
-	if port == nil || port.mode != l.mode {
-		return nil, nil, nil
-	}
-	if err := c.SetDeadline(time.Now().Add(handshakeTimeout)); err != nil {
-		return nil, nil, nil
-	}
+func (l *edgeListener) prepare(
+	ctx context.Context,
+	c net.Conn,
+	port *edgePort,
+	slot *handshakeSlot,
+) (net.Conn, net.Conn, *hostFence) {
+	accepted := time.Now()
 	stop := context.AfterFunc(ctx, func() { _ = c.Close() })
 	defer stop()
-	client := prepareSource(c, port)
+	client := l.prepareSource(c, port, accepted, slot)
 	if client == nil {
 		return nil, nil, nil
 	}
@@ -334,9 +356,18 @@ func (l *edgeListener) prepare(ctx context.Context, c net.Conn) (net.Conn, net.C
 		}
 		return client, nil, nil
 	}
+	if err := c.SetDeadline(accepted.Add(l.proxy.stages.clientHello)); err != nil {
+		return nil, nil, nil
+	}
 	sni, replay, err := peekHello(client)
 	if err != nil {
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			l.gate.reject(rejectClientHelloTimeout)
+		}
 		l.proxy.metrics.handshake("malformed")
+		return nil, nil, nil
+	}
+	if err := c.SetDeadline(accepted.Add(handshakeTimeout)); err != nil {
 		return nil, nil, nil
 	}
 	host := port.hosts[sni]
@@ -383,17 +414,30 @@ func (l *edgeListener) establish(
 	return secure, nil, nil
 }
 
-func prepareSource(c net.Conn, port *edgePort) *sourceConn {
+// prepareSource charges the slot to the PROXY v2 client once the header names
+// it; until then the trusted proxy holds the charge.
+func (l *edgeListener) prepareSource(
+	c net.Conn,
+	port *edgePort,
+	accepted time.Time,
+	slot *handshakeSlot,
+) *sourceConn {
 	socket := addrPort(c.RemoteAddr())
 	source := socket
-	proxy := port.identity == "proxyProtocol"
-	if proxy {
-		if !port.trusts(socket.Addr()) {
+	if port.identity == "proxyProtocol" {
+		if !port.trusts(socket.Addr()) ||
+			c.SetDeadline(accepted.Add(l.proxy.stages.proxyHeader)) != nil {
 			return nil
 		}
 		var err error
 		source, err = readProxyV2(c)
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			l.gate.reject(rejectProxyHeaderTimeout)
+		}
 		if err != nil {
+			return nil
+		}
+		if port.mode != redirectMode && !slot.move(source.Addr()) {
 			return nil
 		}
 	}

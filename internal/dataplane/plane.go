@@ -82,6 +82,7 @@ type Plane struct {
 	metrics  metrics
 	logMu    sync.Mutex
 	serving  atomic.Bool
+	stages   handshakeStages
 }
 
 type compiled struct {
@@ -125,7 +126,7 @@ type edgeHost struct {
 }
 
 func New(opts Options) *Plane {
-	return &Plane{opts: opts}
+	return &Plane{opts: opts, stages: defaultHandshakeStages}
 }
 
 func (p *Plane) Ready() bool {
