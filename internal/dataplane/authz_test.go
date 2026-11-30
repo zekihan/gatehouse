@@ -2,6 +2,7 @@ package dataplane
 
 import (
 	"crypto/x509"
+	"encoding/pem"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/zekihan/gatehouse/internal/config"
+	"github.com/zekihan/gatehouse/internal/dependencytls"
 	"github.com/zekihan/gatehouse/internal/snapshot"
 )
 
@@ -144,7 +146,7 @@ func TestMTLSPluginPolicyFixtures(t *testing.T) {
 }
 
 func TestForwardAuthRegistryGrants(t *testing.T) {
-	auth := httptest.NewServer(forwardAuthFixture(t))
+	auth := httptest.NewTLSServer(forwardAuthFixture(t))
 	defer auth.Close()
 	back := httptest.NewServer(forwardAuthFixtureBackend(t))
 	defer back.Close()
@@ -197,6 +199,7 @@ func TestForwardAuthRegistryGrants(t *testing.T) {
 	input.Config.ForwardAuthClasses = map[string]config.ForwardAuthClass{
 		"exception": {
 			Address:        auth.URL + "/exception",
+			CAConfigMap:    "fixture-ca",
 			RequestHeaders: []string{"Authorization", "X-Edge-Test"},
 			StripAfter: []string{
 				"Authorization",
@@ -207,6 +210,7 @@ func TestForwardAuthRegistryGrants(t *testing.T) {
 		},
 		"machine": {
 			Address:        auth.URL + "/machine",
+			CAConfigMap:    "fixture-ca",
 			RequestHeaders: []string{"Authorization", "X-Untrusted"},
 			StripAfter: []string{
 				"Authorization",
@@ -215,6 +219,11 @@ func TestForwardAuthRegistryGrants(t *testing.T) {
 			},
 			MaxResponseBytes: 32,
 		},
+	}
+	bundle := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: auth.Certificate().Raw})
+	input.DataPlane.ForwardAuthTLS = map[string]dependencytls.Material{
+		"exception": {CA: bundle},
+		"machine":   {CA: bundle},
 	}
 	registry := input.Config.Hosts[fixtureHost]
 	registry.Protection = "oidc:user"

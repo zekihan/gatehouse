@@ -336,6 +336,9 @@ func (s *watchState) reconcile(ctx context.Context, c *Controller) error {
 	if err := s.updateNamed(ctx, c, named); err != nil {
 		return err
 	}
+	if c.current.Load() == nil && !forwardAuthReady(next.snapshot) {
+		return nil
+	}
 	return s.publish(c, next, bootstrap)
 }
 

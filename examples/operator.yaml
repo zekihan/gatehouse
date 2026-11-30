@@ -13,12 +13,14 @@ clientCertProfiles:
   clients: {caSecret: mtls-clients-v1-trust, minVersion: "1.2", sessionTickets: false}
 forwardAuthClasses:
   gatus-bearer:
-    address: http://authelia.authelia.svc.cluster.local:9091/api/authz/gatus
+    address: https://authelia-authz-tls.authelia.svc.cluster.local:8443/api/authz/gatus
+    caConfigMap: gatehouse-dependency-ca
     requestHeaders: [Authorization]
     stripAfter: [Authorization]
     maxResponseBytes: 65536
   machine-bearer:
-    address: http://authelia.authelia.svc.cluster.local:9091/api/authz/gatus-machine
+    address: https://authelia-authz-tls.authelia.svc.cluster.local:8443/api/authz/gatus-machine
+    caConfigMap: gatehouse-dependency-ca
     requestHeaders: [Authorization]
     stripAfter: [Authorization, Cookie]
     maxResponseBytes: 65536

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"maps"
@@ -9,6 +10,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/zekihan/gatehouse/internal/dependencytls"
 )
 
 func (c *Config) validate() error {
@@ -20,7 +23,10 @@ func (c *Config) validate() error {
 	for _, name := range slices.Sorted(maps.Keys(c.ForwardAuthClasses)) {
 		prefix := "/forwardAuthClasses/" + name
 		class := c.ForwardAuthClasses[name]
-		_, err := endpoint(prefix+"/address", class.Address)
+		err := class.ValidateEndpoint()
+		if err != nil {
+			err = fmt.Errorf("%s/address: %w", prefix, err)
+		}
 		problems = append(
 			problems,
 			err,
@@ -70,6 +76,27 @@ func (c *Config) validate() error {
 		)
 	}
 	return errors.Join(problems...)
+}
+
+func (c ForwardAuthClass) ValidateEndpoint() error {
+	parsed, err := dependencytls.Endpoint(c.Address, c.AllowInsecureLoopback)
+	if err != nil {
+		return err
+	}
+	if parsed.Scheme == "http" && (c.CAConfigMap != "" || c.ClientCertSecret != "") {
+		return errors.New("a CA or client certificate requires HTTPS")
+	}
+	return nil
+}
+
+func (c ForwardAuthClass) TLSConfig(material dependencytls.Material) (*tls.Config, error) {
+	if c.CAConfigMap != "" && len(material.CA) == 0 {
+		return nil, errors.New("CA ConfigMap is missing ca.crt")
+	}
+	if c.ClientCertSecret != "" && (len(material.Cert) == 0 || len(material.Key) == 0) {
+		return nil, errors.New("client Secret is missing tls.crt or tls.key")
+	}
+	return material.Config()
 }
 
 func validatePrefixes(path string, prefixes []string) error {

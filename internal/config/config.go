@@ -51,10 +51,13 @@ type ClientCertProfile struct {
 }
 
 type ForwardAuthClass struct {
-	Address          string   `json:"address"`
-	RequestHeaders   []string `json:"requestHeaders"`
-	StripAfter       []string `json:"stripAfter"`
-	MaxResponseBytes int      `json:"maxResponseBytes"`
+	Address               string   `json:"address"`
+	CAConfigMap           string   `json:"caConfigMap,omitempty"`
+	ClientCertSecret      string   `json:"clientCertSecret,omitempty"`
+	AllowInsecureLoopback bool     `json:"allowInsecureLoopback,omitempty"`
+	RequestHeaders        []string `json:"requestHeaders"`
+	StripAfter            []string `json:"stripAfter"`
+	MaxResponseBytes      int      `json:"maxResponseBytes"`
 }
 
 type Host struct {

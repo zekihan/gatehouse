@@ -1,6 +1,7 @@
 package crowdsec
 
 import (
+	"encoding/pem"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -9,7 +10,35 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/zekihan/gatehouse/internal/dependencytls"
 )
+
+func TestPollVerifiesLAPITLS(t *testing.T) {
+	lapi := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Api-Key") != "fixture" {
+			t.Error("LAPI request is missing the fixture key")
+		}
+		fmt.Fprint(w, `{"new":[],"deleted":[]}`)
+	}))
+	t.Cleanup(lapi.Close)
+	key := func() (string, error) { return "fixture", nil }
+	bouncer, err := New(lapi.URL, key, TLSOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bouncer.poll(t.Context()); err == nil || bouncer.Ready() {
+		t.Fatal("accepted a snapshot from an untrusted LAPI")
+	}
+	bundle := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: lapi.Certificate().Raw})
+	bouncer, err = New(lapi.URL, key, TLSOptions{Material: dependencytls.Material{CA: bundle}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bouncer.poll(t.Context()); err != nil || !bouncer.Ready() {
+		t.Fatalf("failed to install a snapshot from the trusted LAPI: %v", err)
+	}
+}
 
 func TestFullSnapshotsAcrossReplicas(t *testing.T) {
 	var mu sync.Mutex
@@ -103,7 +132,8 @@ func TestFullSnapshotsAcrossReplicas(t *testing.T) {
 
 func testBouncer(t *testing.T, address string, start time.Time) *Bouncer {
 	t.Helper()
-	bouncer, err := New(address, func() (string, error) { return "fixture", nil })
+	bouncer, err := New(address, func() (string, error) { return "fixture", nil },
+		TLSOptions{AllowInsecureLoopback: true})
 	if err != nil {
 		t.Fatal(err)
 	}

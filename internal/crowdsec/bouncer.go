@@ -9,11 +9,11 @@ import (
 	"io"
 	"net/http"
 	"net/netip"
-	"net/url"
 	"strings"
 	"sync/atomic"
 	"time"
 
+	"github.com/zekihan/gatehouse/internal/dependencytls"
 	"github.com/zekihan/gatehouse/internal/observability"
 )
 
@@ -42,11 +42,27 @@ type decision struct {
 	Duration string `json:"duration"`
 }
 
-func New(address string, key func() (string, error)) (*Bouncer, error) {
-	u, err := url.Parse(address)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") ||
-		u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return nil, errors.New("invalid CrowdSec LAPI base URL")
+type TLSOptions struct {
+	Material              dependencytls.Material
+	AllowInsecureLoopback bool
+}
+
+func New(address string, key func() (string, error), options TLSOptions) (*Bouncer, error) {
+	u, err := dependencytls.Endpoint(address, options.AllowInsecureLoopback)
+	if err != nil {
+		return nil, fmt.Errorf("CrowdSec LAPI base URL: %w", err)
+	}
+	if u.RawQuery != "" || u.ForceQuery {
+		return nil, errors.New("CrowdSec LAPI base URL must not contain a query")
+	}
+	material := options.Material
+	if u.Scheme == "http" &&
+		(len(material.CA) != 0 || len(material.Cert) != 0 || len(material.Key) != 0) {
+		return nil, errors.New("CrowdSec LAPI CA or client certificate requires HTTPS")
+	}
+	tlsConfig, err := material.Config()
+	if err != nil {
+		return nil, fmt.Errorf("CrowdSec LAPI TLS: %w", err)
 	}
 	if key == nil {
 		return nil, errors.New("CrowdSec LAPI key source is required")
@@ -55,6 +71,11 @@ func New(address string, key func() (string, error)) (*Bouncer, error) {
 	u.RawQuery = "startup=true"
 	client := &http.Client{
 		Timeout: 25 * time.Second,
+		Transport: &http.Transport{
+			TLSClientConfig:     tlsConfig,
+			TLSHandshakeTimeout: 10 * time.Second,
+			IdleConnTimeout:     90 * time.Second,
+		},
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
