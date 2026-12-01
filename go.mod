@@ -11,7 +11,7 @@ require (
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.2
 	github.com/yuin/gopher-lua v1.1.1
 	github.com/zekihan/traefik-mtls-authz v0.2.1
-	github.com/zekihan/traefik-real-ip v0.4.0
+	github.com/zekihan/traefik-real-ip v0.5.0
 	go.yaml.in/yaml/v3 v3.0.5
 	golang.org/x/crypto v0.54.0
 	golang.org/x/oauth2 v0.36.0
