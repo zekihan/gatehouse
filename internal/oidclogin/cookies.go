@@ -12,9 +12,10 @@ import (
 )
 
 const (
-	cookiePrefix   = "__Secure-gatehouse-"
-	maxCookieValue = 3600
-	flowLifetime   = 10 * time.Minute
+	cookiePrefix     = "__Secure-gatehouse-"
+	hostCookiePrefix = "__Host-gatehouse-"
+	maxCookieValue   = 3600
+	flowLifetime     = 10 * time.Minute
 )
 
 type cookieKeys struct {
@@ -102,7 +103,7 @@ func StripCookies(header http.Header) {
 	}
 	kept := cookies[:0]
 	for _, line := range cookies {
-		if !strings.Contains(line, cookiePrefix) {
+		if !strings.Contains(line, cookiePrefix) && !strings.Contains(line, hostCookiePrefix) {
 			kept = append(kept, line)
 			continue
 		}
@@ -127,7 +128,8 @@ func stripCookieLine(line string) string {
 		}
 		part := line[start:end]
 		name, _, _ := strings.Cut(part, "=")
-		if strings.HasPrefix(strings.TrimSpace(name), cookiePrefix) {
+		name = strings.TrimSpace(name)
+		if strings.HasPrefix(name, cookiePrefix) || strings.HasPrefix(name, hostCookiePrefix) {
 			separator = ';'
 		} else {
 			if kept.Len() > 0 {
@@ -145,8 +147,12 @@ func stripCookieLine(line string) string {
 
 // ReservedCookieName reports whether a cookie name uses Gatehouse's reserved prefix.
 func ReservedCookieName(name string) bool {
-	return len(name) >= len(cookiePrefix) &&
-		strings.EqualFold(name[:len(cookiePrefix)], cookiePrefix)
+	for _, prefix := range []string{cookiePrefix, hostCookiePrefix} {
+		if len(name) >= len(prefix) && strings.EqualFold(name[:len(prefix)], prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // ReservedSetCookie reports whether a Set-Cookie value sets a Gatehouse cookie.

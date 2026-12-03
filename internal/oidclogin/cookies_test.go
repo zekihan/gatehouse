@@ -14,6 +14,11 @@ func TestStripCookiesDropsCommaSeparatedGatehouseCookie(t *testing.T) {
 		want []string
 	}{
 		{
+			name: "old and host-only cookies",
+			in:   []string{"app=1; __Secure-gatehouse-session-user=a, __Host-gatehouse-flow-user=b", "__Host-gatehouse-session-admin=c; theme=dark"},
+			want: []string{"app=1", "theme=dark"},
+		},
+		{
 			name: "comma and space",
 			in:   []string{"app=1, " + cookiePrefix + "session-user=test"},
 			want: []string{"app=1"},
