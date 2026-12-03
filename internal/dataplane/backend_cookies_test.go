@@ -34,6 +34,7 @@ func TestReservedStickyCookieIsNotInstalled(t *testing.T) {
 		t.Fatal("ordinary sticky cookie backend was rejected")
 	}
 	for _, name := range []string{
+		"__Host-gatehouse-session-admin", "__hOsT-gatehouse-flow-user",
 		"__Secure-gatehouse-session-user", "__sEcUrE-GATEHOUSE-fixture", "__Secure-gatehouse-",
 	} {
 		input.StickyCookie = name
@@ -144,6 +145,7 @@ func cookieBackend(w http.ResponseWriter, r *http.Request) {
 		"Set-Cookie",
 		"__Secure-gatehouse-session-user=fixture; Domain=edge.test; Path=/; Secure; HttpOnly",
 	)
+	h.Add("Set-Cookie", "__Host-gatehouse-session-admin=fixture; Path=/; Secure; HttpOnly")
 	h.Add("Set-Cookie", applicationCookie)
 	h.Add("Set-Cookie", "__sEcUrE-GATEHOUSE-flow-admin \t=fixture; Path=/; Secure")
 	h.Add("Set-Cookie", themeCookie)
