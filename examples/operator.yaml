@@ -108,7 +108,7 @@ authClasses:
     groups: [admin]
     softExpiry: 1h
     hardExpiry: 8h
-    cookieDomain: .noqer.com
+    legacyCookieDomain: .noqer.com
     redirectHosts: []
   user:
     issuer: https://auth.noqer.com
@@ -118,7 +118,7 @@ authClasses:
     groups: []
     softExpiry: 1h
     hardExpiry: 8h
-    cookieDomain: .noqer.com
+    legacyCookieDomain: .noqer.com
     redirectHosts: [jellyfin.noqer.com]
 deviceTrust:
   caConfigMap: device-ca

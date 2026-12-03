@@ -27,16 +27,16 @@ const (
 
 // Class is immutable except for its lazily loaded provider metadata and keys.
 type Class struct {
-	name     string
-	domain   string
-	keys     cookieKeys
-	provider *provider
-	oauth    oauth2.Config
-	callback *url.URL
-	groups   []string
-	hosts    []string
-	soft     time.Duration
-	hard     time.Duration
+	name         string
+	legacyDomain string
+	keys         cookieKeys
+	provider     *provider
+	oauth        oauth2.Config
+	callback     *url.URL
+	groups       []string
+	hosts        []string
+	soft         time.Duration
+	hard         time.Duration
 }
 
 type flow struct {
@@ -83,7 +83,7 @@ func NewClass(
 		p = old.provider
 	}
 	return &Class{
-		name: name, domain: strings.TrimPrefix(cfg.CookieDomain, "."),
+		name: name, legacyDomain: cfg.LegacyDomain(),
 		keys:     cookieKeys{current: current, previous: previous},
 		provider: p,
 		oauth: oauth2.Config{
@@ -121,9 +121,16 @@ func (c *Class) Authorize(
 	host, path string,
 	now time.Time,
 ) (time.Time, bool) {
-	switch {
-	case c == nil:
+	if c == nil {
 		authError(w, http.StatusServiceUnavailable)
+		return time.Time{}, false
+	}
+	if !matchesAuthority(r.Host, host) {
+		authError(w, http.StatusBadRequest)
+		return time.Time{}, false
+	}
+	c.clearLegacyCookies(w, r)
+	switch {
 	case (path == SignOutPath || path == SignInPath) && path != r.URL.EscapedPath():
 		http.NotFound(w, r)
 	case path == SignOutPath:
@@ -141,7 +148,8 @@ func (c *Class) Callback(w http.ResponseWriter, r *http.Request, host, path stri
 		authError(w, http.StatusServiceUnavailable)
 		return
 	}
-	if host != c.callback.Hostname() || path != c.callback.Path ||
+	if host != c.callback.Hostname() || !matchesAuthority(r.Host, c.callback.Host) ||
+		path != c.callback.Path ||
 		r.URL.EscapedPath() != c.callback.EscapedPath() {
 		http.NotFound(w, r)
 		return
@@ -151,18 +159,54 @@ func (c *Class) Callback(w http.ResponseWriter, r *http.Request, host, path stri
 		authError(w, http.StatusMethodNotAllowed)
 		return
 	}
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	c.relayCode(w, r, now)
+}
+
+func (c *Class) relayCode(w http.ResponseWriter, r *http.Request, now time.Time) {
 	query, err := url.ParseQuery(r.URL.RawQuery)
-	flow, valid := c.readFlow(r, query["state"], now)
-	if err != nil || !valid {
+	var route loginRoute
+	if err != nil || len(query["state"]) != 1 ||
+		!c.open("route", "", query.Get("state"), &route) || !now.Before(route.Expires) ||
+		!slices.Contains(c.hosts, route.Host) {
 		authError(w, http.StatusBadRequest)
 		return
 	}
-	http.SetCookie(w, c.cookie(flowCookie, "", 0))
+	c.clearLegacyCookies(w, r)
 	if len(query["code"]) != 1 || query.Get("code") == "" || query.Has("error") {
 		authError(w, http.StatusUnauthorized)
 		return
 	}
-	c.issueSession(w, r, query.Get("code"), flow, now)
+	ticket := handoff{
+		Code:    query.Get("code"),
+		State:   query.Get("state"),
+		Expires: now.Add(time.Minute),
+	}
+	sealed, ok := c.seal("handoff", route.Host, ticket)
+	if !ok {
+		authError(w, http.StatusBadRequest)
+		return
+	}
+	redirect(w, "https://"+route.Host+SignInPath+"?code="+sealed)
+}
+
+// The data plane routes by hostname. Authentication also checks the HTTPS port.
+func matchesAuthority(authority, expected string) bool {
+	return strings.EqualFold(
+		strings.TrimSuffix(authority, ":443"),
+		strings.TrimSuffix(expected, ":443"),
+	)
+}
+
+type loginRoute struct {
+	Host    string
+	Expires time.Time
+}
+
+type handoff struct {
+	Code    string
+	State   string
+	Expires time.Time
 }
 
 func (c *Class) authorizeSession(
@@ -173,7 +217,7 @@ func (c *Class) authorizeSession(
 ) (time.Time, bool) {
 	var session session
 	navigate := navigation(r)
-	if c.openCookie(r, sessionCookie, &session) && now.Before(session.IssuedAt.Add(c.hard)) &&
+	if c.openCookie(r, sessionCookie, host, &session) && now.Before(session.IssuedAt.Add(c.hard)) &&
 		!session.IssuedAt.After(now.Add(time.Minute)) {
 		if !c.permits(session.Groups) {
 			authError(w, http.StatusForbidden)
@@ -194,7 +238,7 @@ func (c *Class) authorizeSession(
 		Scheme: "https", Host: host, Path: r.URL.Path, RawPath: r.URL.RawPath,
 		RawQuery: r.URL.RawQuery, ForceQuery: r.URL.ForceQuery,
 	}
-	c.start(w, r, target.String(), now)
+	c.start(w, r, host, target.String(), now)
 	return time.Time{}, false
 }
 
@@ -229,15 +273,19 @@ func authError(w http.ResponseWriter, status int) {
 
 func redirect(w http.ResponseWriter, target string) {
 	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("Location", target)
 	w.WriteHeader(http.StatusFound)
 }
 
-func (c *Class) validReturn(target string) bool {
+func (c *Class) returnHost(target string) string {
 	u, err := url.Parse(target)
-	return err == nil && u.Scheme == "https" && u.User == nil && u.Fragment == "" &&
+	if err == nil && u.Scheme == "https" && u.User == nil && u.Fragment == "" &&
 		slices.Contains(c.hosts, u.Host) && strings.HasPrefix(u.Path, "/") &&
-		!strings.Contains(u.Path, "\\")
+		!strings.Contains(u.Path, "\\") {
+		return u.Host
+	}
+	return ""
 }
 
 func (c *Class) signIn(w http.ResponseWriter, r *http.Request, host string, now time.Time) {
@@ -246,25 +294,34 @@ func (c *Class) signIn(w http.ResponseWriter, r *http.Request, host string, now 
 		authError(w, http.StatusMethodNotAllowed)
 		return
 	}
-	if !navigation(r) {
-		authError(w, http.StatusUnauthorized)
-		return
-	}
 	query, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil || len(query["rd"]) > 1 {
 		authError(w, http.StatusBadRequest)
+		return
+	}
+	if query.Has("code") {
+		c.finish(w, r, host, query, now)
+		return
+	}
+	if !navigation(r) {
+		authError(w, http.StatusUnauthorized)
 		return
 	}
 	target := query.Get("rd")
 	if target == "" {
 		target = "https://" + host + "/"
 	}
-	c.start(w, r, target, now)
+	c.start(w, r, host, target, now)
 }
 
-func (c *Class) start(w http.ResponseWriter, r *http.Request, target string, now time.Time) {
-	if !c.validReturn(target) {
+func (c *Class) start(w http.ResponseWriter, r *http.Request, host, target string, now time.Time) {
+	destination := c.returnHost(target)
+	if destination == "" {
 		authError(w, http.StatusBadRequest)
+		return
+	}
+	if destination != host {
+		redirect(w, "https://"+destination+SignInPath+"?rd="+url.QueryEscape(target))
 		return
 	}
 	provider, err := c.provider.load(r.Context())
@@ -272,11 +329,17 @@ func (c *Class) start(w http.ResponseWriter, r *http.Request, target string, now
 		authError(w, http.StatusServiceUnavailable)
 		return
 	}
-	flow := flow{
-		State: oauth2.GenerateVerifier(), Nonce: oauth2.GenerateVerifier(),
-		Verifier: oauth2.GenerateVerifier(), Return: target, Expires: now.Add(flowLifetime),
+	expires := now.Add(flowLifetime)
+	state, ok := c.seal("route", "", loginRoute{Host: host, Expires: expires})
+	if !ok {
+		authError(w, http.StatusBadRequest)
+		return
 	}
-	if !c.sealCookie(w, flowCookie, flow, flowLifetime) {
+	flow := flow{
+		State: state, Nonce: oauth2.GenerateVerifier(),
+		Verifier: oauth2.GenerateVerifier(), Return: target, Expires: expires,
+	}
+	if !c.sealCookie(w, flowCookie, host, flow, flowLifetime) {
 		authError(w, http.StatusBadRequest)
 		return
 	}
@@ -302,18 +365,33 @@ func (c *Class) logout(w http.ResponseWriter, r *http.Request, host string) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (c *Class) readFlow(r *http.Request, states []string, now time.Time) (flow, bool) {
+func (c *Class) finish(
+	w http.ResponseWriter,
+	r *http.Request,
+	host string,
+	query url.Values,
+	now time.Time,
+) {
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	var ticket handoff
 	var data flow
-	valid := len(states) == 1 && c.openCookie(r, flowCookie, &data) &&
-		subtle.ConstantTimeCompare([]byte(data.State), []byte(states[0])) == 1 &&
-		now.Before(data.Expires) && c.validReturn(data.Return)
-	return data, valid
+	if r.Method != http.MethodGet || len(query) != 1 || len(query["code"]) != 1 ||
+		!c.open("handoff", host, query.Get("code"), &ticket) || !now.Before(ticket.Expires) ||
+		!c.openCookie(r, flowCookie, host, &data) || !now.Before(data.Expires) ||
+		subtle.ConstantTimeCompare([]byte(data.State), []byte(ticket.State)) != 1 ||
+		c.returnHost(data.Return) != host {
+		authError(w, http.StatusBadRequest)
+		return
+	}
+	http.SetCookie(w, c.cookie(flowCookie, "", 0))
+	// The issuer atomically consumes the original code across all Gatehouse replicas.
+	c.issueSession(w, r, host, ticket.Code, data, now)
 }
 
 func (c *Class) issueSession(
 	w http.ResponseWriter,
 	r *http.Request,
-	code string,
+	host, code string,
 	flow flow,
 	now time.Time,
 ) {
@@ -328,7 +406,7 @@ func (c *Class) issueSession(
 		authError(w, http.StatusForbidden)
 	default:
 		session.IssuedAt = now
-		if !c.sealCookie(w, sessionCookie, session, c.hard) {
+		if !c.sealCookie(w, sessionCookie, host, session, c.hard) {
 			authError(w, http.StatusUnauthorized)
 			return
 		}

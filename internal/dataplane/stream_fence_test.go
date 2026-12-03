@@ -495,9 +495,9 @@ func (o *oidcFixture) cookie(t *testing.T, issued time.Time) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	name := "__Secure-gatehouse-session-" + oidcClass
+	name := "__Host-gatehouse-session-" + oidcClass
 	context := strings.Join([]string{
-		name, strings.TrimPrefix(o.class.CookieDomain, "."), o.class.Issuer, o.class.ClientID,
+		name, fixtureHost, o.class.Issuer, o.class.ClientID,
 		o.class.Callback,
 	}, "\x00")
 	//nolint:gosec // G407: NewGCMWithRandomNonce generates and prepends the nonce.

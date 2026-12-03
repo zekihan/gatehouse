@@ -25,9 +25,35 @@ For each OIDC class, `gatehouse-bootstrap` supplies
 Register each callback as a Gatehouse-owned HTTPS listener with its
 certificate. Gatehouse handles the configured callback path directly.
 Browser probes can send `Accept: text/html` to `/oauth2/sign_in` on a
-protected host to check the login redirect. The session cookie is named
-`__Secure-gatehouse-session-<class>`. `POST /oauth2/sign_out` clears the
-class session in the browser.
+protected host to check the login redirect. The application host sets
+`__Host-gatehouse-session-<class>` with `Secure`, `HttpOnly`, `SameSite=Lax`
+and `Path=/`. A same-origin `POST /oauth2/sign_out` expires this host's
+session and pending flow. The issuer maintains the shared sign-in across apps.
+
+The application keeps its PKCE verifier, nonce and original return URL in a
+host-only flow cookie for up to ten minutes. The central callback uses
+authenticated state to relay the unredeemed authorization code to the exact
+allowlisted HTTPS application origin. The encrypted relay expires after one
+minute. The application checks the matching browser flow and exchanges the
+code with the original registered redirect URI. The issuer consumes the code
+once across all replicas. Keep both classes' registered callback URLs unchanged.
+
+### Upgrading from domain cookies
+
+1. Roll out v0.2.1 to every replica using the existing configuration. This
+   bridge strips both generations of credentials from backend requests and
+   responses. Verify all replicas before introducing v0.3.0.
+2. Roll out v0.3.0 with the same configuration. New replicas ignore old
+   sessions and expire the old class cookies when presented. An in-flight
+   login spanning versions can require another navigation. The issuer's
+   existing sign-in can establish a fresh application session.
+3. Once all replicas run v0.3.0, rename each class's `cookieDomain` to
+   `legacyCookieDomain`. Both spellings serve only to expire parent-domain
+   cookies on v0.3.0. Use one spelling per class. The setting can be removed
+   after the last old cookie lifetime has elapsed.
+4. For rollback, restore the old spelling before rolling back to v0.2.1.
+   Keep the bridge as the rollback floor while browsers may hold host-only
+   cookies. Rolling back resumes the earlier domain-wide session behavior.
 
 For backend stickiness, `gatehouse-bootstrap` also supplies independent
 base64-encoded 32-byte `affinity-current` and `affinity-previous` keys. All

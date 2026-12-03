@@ -17,8 +17,8 @@ import (
 )
 
 const (
-	sessionName = "__Secure-gatehouse-session-user"
-	flowName    = "__Secure-gatehouse-flow-user"
+	sessionName = "__Host-gatehouse-session-user"
+	flowName    = "__Host-gatehouse-flow-user"
 	echoURL     = appURL + "/echo?return=original"
 	consentAPI  = issuerURL + "/api/oidc/consent"
 )
@@ -59,13 +59,30 @@ func TestGatehouseAuthelia(t *testing.T) {
 	}
 	fixture.signInToAuthelia(t, browserA)
 	callback := authorizationCallback(t, browserA, authURL, true)
-	flow := jarCookie(t, jar, callback, flowName)
-	expectStatus(t, request(t, rawB, http.MethodGet, callback, nil, tamper(flow)),
+	flow := jarCookie(t, jar, echoURL, flowName)
+	checkCookieAbsent(t, jar, callback, flowName)
+	checkCookieAbsent(t, jar, "https://"+siblingHost, flowName)
+	handoff := appHandoff(t, browserA, callback, protectedHost)
+	expectStatus(t, request(t, rawB, http.MethodGet, handoff, nil, tamper(flow)),
 		http.StatusBadRequest)
 	checkWrongState(t, rawB, callback, flow)
+	checkHandoffBinding(t, rawB, handoff, flow)
 
 	saved := completeLogin(t, browserB, callback, echoURL)
 	savedAt := time.Now()
+	expectStatus(t, request(t, browserA, http.MethodGet, handoff, nil, nil), http.StatusBadRequest)
+	expectStatus(
+		t,
+		request(t, browserA, http.MethodGet, handoff, nil, cookieHeader(flow)),
+		http.StatusUnauthorized,
+	)
+	checkCookieAbsent(t, jar, callback, sessionName)
+	checkCookieAbsent(t, jar, "https://"+siblingHost, sessionName)
+	expectStatus(
+		t,
+		request(t, rawB, http.MethodGet, "https://"+siblingHost+"/", nil, cookieHeader(saved)),
+		http.StatusUnauthorized,
+	)
 	if fixture.jwks.Load() != 1 {
 		t.Fatal("the callback on the second replica did not load the signing keys")
 	}
@@ -114,12 +131,14 @@ func TestGatehouseAuthelia(t *testing.T) {
 		t.Fatal("the existing verifier did not refresh its signing keys independently of discovery")
 	}
 	checkBackendIdentity(t, rawB, current)
+	verifyAdminLogin(t, browserB, rawB, jar, current)
+	checkBackendIdentity(t, rawB, jarCookie(t, jar, appURL, sessionName))
 	logout := request(t, browserB, http.MethodPost, appURL+"/oauth2/sign_out", nil,
 		http.Header{"Origin": {appURL}})
 	expectStatus(t, logout, http.StatusNoContent)
 	deletion := responseCookie(t, logout, sessionName)
-	if deletion.MaxAge != -1 || deletion.Domain != "gatehouse.test" || deletion.Path != "/" {
-		t.Fatal("logout did not expire the domain session")
+	if deletion.MaxAge != -1 || deletion.Domain != "" || deletion.Path != "/" {
+		t.Fatal("logout did not expire the host session")
 	}
 	expectStatus(
 		t,
@@ -177,14 +196,15 @@ func startLogin(t *testing.T, client *http.Client, target string) string {
 	)
 	location := requireRedirect(t, response, issuerHost)
 	query := location.Query()
+	registered := expectedCallback(target)
 	if query.Get("code_challenge_method") != "S256" || len(query.Get("code_challenge")) != 43 ||
-		query.Get("response_type") != "code" || query.Get("redirect_uri") != callbackURL ||
+		query.Get("response_type") != "code" || query.Get("redirect_uri") != registered ||
 		query.Get("nonce") == "" || query.Get("state") == "" ||
 		strings.Contains(query.Get("scope"), "offline_access") {
 		t.Fatal("missing or invalid authorization parameters")
 	}
-	cookie := responseCookie(t, response, flowName)
-	if cookie.MaxAge != 600 || cookie.Domain != "gatehouse.test" || !cookie.Secure ||
+	cookie := responseCookie(t, response, classCookie(target, "flow"))
+	if cookie.MaxAge != 600 || cookie.Domain != "" || !cookie.Secure ||
 		!cookie.HttpOnly || cookie.SameSite != http.SameSiteLaxMode {
 		t.Fatal("unexpected flow cookie attributes")
 	}
@@ -209,10 +229,14 @@ func authorizationCallback(
 	consent bool,
 ) string {
 	t.Helper()
+	start := parseURL(t, authorize)
+	registered := parseURL(t, start.Query().Get("redirect_uri"))
+	clientID := start.Query().Get("client_id")
+
 	resp := request(t, client, http.MethodGet, authorize, nil, nil)
 	location := requireRedirect(t, resp, "")
 	if !consent {
-		if location.Hostname() != callbackHost || location.Query().Get("code") == "" {
+		if location.Hostname() != registered.Host || location.Query().Get("code") == "" {
 			t.Fatalf("renewal requested another consent screen or failed, path %s", location.Path)
 		}
 		return location.String()
@@ -234,7 +258,7 @@ func authorizationCallback(
 		request(t, client, http.MethodGet, consentAPI+"?flow_id="+url.QueryEscape(flow), nil, nil),
 		&form,
 	)
-	if form.Status != "OK" || !form.Data.PreConfiguration || form.Data.ClientID != testClient {
+	if form.Status != "OK" || !form.Data.PreConfiguration || form.Data.ClientID != clientID {
 		t.Fatal("Authelia did not offer pre-configured consent")
 	}
 	var result struct {
@@ -244,14 +268,14 @@ func authorizationCallback(
 		}
 	}
 	postJSON(t, client, consentAPI, map[string]any{
-		"flow_id": flow, "client_id": testClient, "consent": true, "pre_configure": true,
+		"flow_id": flow, "client_id": clientID, "consent": true, "pre_configure": true,
 		"claims": form.Data.Claims,
 	}, &result)
 	if result.Status != "OK" || result.Data.Redirect == "" {
 		t.Fatal("Authelia did not save consent")
 	}
 	consented := request(t, client, http.MethodGet, result.Data.Redirect, nil, nil)
-	callback := requireRedirect(t, consented, callbackHost)
+	callback := requireRedirect(t, consented, registered.Host)
 	if callback.Query().Get("code") == "" || callback.Query().Has("error") {
 		t.Fatalf("Authelia did not issue an authorization code after consent: %s",
 			safeOAuthError(callback.Query().Get("error")))
@@ -261,19 +285,133 @@ func authorizationCallback(
 
 func completeLogin(t *testing.T, client *http.Client, callback, target string) *http.Cookie {
 	t.Helper()
-	resp := request(t, client, http.MethodGet, callback, nil, nil)
-	if requireRedirect(t, resp, protectedHost).String() != target {
+	app, err := url.Parse(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handoff := appHandoff(t, client, callback, app.Host)
+	resp := request(t, client, http.MethodGet, handoff, nil, nil)
+	if requireRedirect(t, resp, app.Host).String() != target {
 		t.Fatal("callback did not restore the original request target")
 	}
-	cookie := responseCookie(t, resp, sessionName)
+	cookie := responseCookie(t, resp, classCookie(target, "session"))
 	if !cookie.Secure || !cookie.HttpOnly || cookie.SameSite != http.SameSiteLaxMode ||
-		cookie.MaxAge != int(hardExpiry.Seconds()) || cookie.Domain != "gatehouse.test" {
+		cookie.MaxAge != int(hardExpiry.Seconds()) || cookie.Domain != "" {
 		t.Fatal("unexpected session cookie attributes")
 	}
-	if responseCookie(t, resp, flowName).MaxAge != -1 {
+	if responseCookie(t, resp, classCookie(target, "flow")).MaxAge != -1 {
 		t.Fatal("successful callback did not clear the flow")
 	}
 	return cookie
+}
+
+func parseURL(t *testing.T, target string) *url.URL {
+	t.Helper()
+	u, err := url.Parse(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return u
+}
+
+func expectedCallback(target string) string {
+	if strings.HasPrefix(target, "https://"+adminHost+"/") {
+		return adminCallbackURL
+	}
+	return callbackURL
+}
+
+func classCookie(target, purpose string) string {
+	class := "user"
+	if expectedCallback(target) == adminCallbackURL {
+		class = "admin"
+	}
+	return "__Host-gatehouse-" + purpose + "-" + class
+}
+
+func appHandoff(t *testing.T, client *http.Client, callback, host string) string {
+	t.Helper()
+	resp := request(t, client, http.MethodGet, callback, nil, nil)
+	location := requireRedirect(t, resp, host)
+	if location.Path != "/oauth2/sign_in" || location.Query().Get("code") == "" ||
+		resp.Header.Get(
+			"Referrer-Policy",
+		) != "no-referrer" || resp.Header.Get("Cache-Control") != "no-store" {
+		t.Fatal("invalid application handoff")
+	}
+	return location.String()
+}
+
+func checkCookieAbsent(t *testing.T, jar http.CookieJar, target, name string) {
+	t.Helper()
+	u, err := url.Parse(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, cookie := range jar.Cookies(u) {
+		if cookie.Name == name {
+			t.Fatalf("cookie %s present at %s", name, u.Host)
+		}
+	}
+}
+
+func verifyAdminLogin(
+	t *testing.T,
+	client, raw *http.Client,
+	jar http.CookieJar,
+	userSession *http.Cookie,
+) {
+	t.Helper()
+	const app = "https://" + adminHost
+	const target = app + "/echo"
+	renamed := http.Header{"Cookie": {classCookie(target, "session") + "=" + userSession.Value}}
+	expectStatus(
+		t,
+		request(t, raw, http.MethodGet, target, nil, renamed),
+		http.StatusUnauthorized,
+	)
+	auth := startLogin(t, client, target)
+	callback := authorizationCallback(t, client, auth, true)
+	saved := completeLogin(t, client, callback, target)
+	expectStatus(t, request(t, client, http.MethodGet, target, nil, nil), http.StatusOK)
+	checkCookieAbsent(t, jar, appURL, saved.Name)
+	checkCookieAbsent(t, jar, adminCallbackURL, saved.Name)
+	expectStatus(
+		t,
+		request(
+			t,
+			client,
+			http.MethodPost,
+			app+"/oauth2/sign_out",
+			nil,
+			http.Header{"Origin": {appURL}},
+		),
+		http.StatusForbidden,
+	)
+	logout := request(
+		t,
+		client,
+		http.MethodPost,
+		app+"/oauth2/sign_out",
+		nil,
+		http.Header{"Origin": {app}},
+	)
+	expectStatus(t, logout, http.StatusNoContent)
+	checkCookieAbsent(t, jar, target, saved.Name)
+	expectStatus(t, request(t, client, http.MethodGet, target, nil, nil), http.StatusUnauthorized)
+}
+
+func checkHandoffBinding(t *testing.T, rawB *http.Client, handoff string, flow *http.Cookie) {
+	t.Helper()
+	for _, origin := range []string{siblingHost, adminHost, protectedHost + ":444"} {
+		wrong := strings.Replace(handoff, protectedHost, origin, 1)
+		expectStatus(
+			t,
+			request(t, rawB, http.MethodGet, wrong, nil, cookieHeader(flow)),
+			http.StatusBadRequest,
+		)
+	}
+	expectStatus(t, request(t, rawB, http.MethodGet, handoff, nil, nil), http.StatusBadRequest)
 }
 
 func checkWrongState(t *testing.T, client *http.Client, callback string, flow *http.Cookie) {
@@ -299,7 +437,8 @@ func checkBackendIdentity(t *testing.T, client *http.Client, session *http.Cooki
 	var body map[string]string
 	readJSON(t, request(t, client, http.MethodGet, echoURL, nil, header), &body)
 	if body["user"] != testUser || body["email"] != "tester@gatehouse.test" ||
-		body["groups"] != "test-users" || body["cookie"] != "application=kept" {
+		body["groups"] != "test-users,test-admins" &&
+			body["groups"] != "test-admins,test-users" || body["cookie"] != "application=kept" {
 		t.Errorf("unexpected upstream identity headers or cookie stripping")
 	}
 }

@@ -154,6 +154,36 @@ func TestValidate(t *testing.T) {
 	}
 }
 
+func TestMigrationDomainConfiguration(t *testing.T) {
+	t.Parallel()
+	data, err := os.ReadFile(filepath.Join("..", "..", "examples", "operator.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := strings.ReplaceAll(string(data), "legacyCookieDomain:", "cookieDomain:")
+	if _, err := config.Parse([]byte(old)); err != nil {
+		t.Fatalf("previous configuration: %v", err)
+	}
+	var clean []string
+	for line := range strings.SplitSeq(string(data), "\n") {
+		if !strings.HasPrefix(strings.TrimSpace(line), "legacyCookieDomain:") {
+			clean = append(clean, line)
+		}
+	}
+	if _, err := config.Parse([]byte(strings.Join(clean, "\n"))); err != nil {
+		t.Fatalf("fresh installation: %v", err)
+	}
+	conflicting := strings.Replace(
+		string(data),
+		"    legacyCookieDomain:",
+		"    cookieDomain: .example.test\n    legacyCookieDomain:",
+		1,
+	)
+	if _, err := config.Parse([]byte(conflicting)); err == nil {
+		t.Fatal("accepted both migration fields")
+	}
+}
+
 func TestSchemaCommand(t *testing.T) {
 	var out bytes.Buffer
 	if code := run(

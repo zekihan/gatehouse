@@ -44,17 +44,22 @@ import (
 const (
 	autheliaImage = "ghcr.io/authelia/authelia:4.39.28@" +
 		"sha256:bd97cff4fcbf715b5ff1f9ae286afbe6033afce385302520b0368122d43a6f54"
-	issuerHost    = "auth.gatehouse.test"
-	protectedHost = "app.gatehouse.test"
-	callbackHost  = "callback.gatehouse.test"
-	callbackPath  = "/oauth2/callback"
-	appURL        = "https://" + protectedHost
-	issuerURL     = "https://" + issuerHost
-	callbackURL   = "https://" + callbackHost + callbackPath
-	softExpiry    = 3 * time.Second
-	hardExpiry    = 8 * time.Second
-	testUser      = "gatehouse"
-	testClient    = "gatehouse-test"
+	issuerHost        = "auth.gatehouse.test"
+	protectedHost     = "app.gatehouse.test"
+	siblingHost       = "other.gatehouse.test"
+	adminHost         = "admin.gatehouse.test"
+	adminCallbackHost = "admin-callback.gatehouse.test"
+	adminCallbackURL  = "https://" + adminCallbackHost + callbackPath
+	adminClient       = "gatehouse-admin-test"
+	callbackHost      = "callback.gatehouse.test"
+	callbackPath      = "/oauth2/callback"
+	appURL            = "https://" + protectedHost
+	issuerURL         = "https://" + issuerHost
+	callbackURL       = "https://" + callbackHost + callbackPath
+	softExpiry        = 3 * time.Second
+	hardExpiry        = 8 * time.Second
+	testUser          = "gatehouse"
+	testClient        = "gatehouse-test"
 )
 
 type oidcFixture struct {
@@ -87,7 +92,14 @@ func newOIDCFixture(t *testing.T) *oidcFixture {
 	}
 	clientHash := autheliaHash(t, f.secret)
 	userHash := autheliaHash(t, f.password)
-	f.spec = fmt.Sprintf(autheliaConfig, rand.Text(), rand.Text(), rand.Text(), clientHash)
+	f.spec = fmt.Sprintf(
+		autheliaConfig,
+		rand.Text(),
+		rand.Text(),
+		rand.Text(),
+		clientHash,
+		clientHash,
+	)
 	writeFixture(t, f.dir, "users.yml", fmt.Sprintf(autheliaUsers, userHash))
 	f.startAuthelia(t, "initial")
 	proxy := &httputil.ReverseProxy{
@@ -348,11 +360,18 @@ func testCertificate(t *testing.T) (*snapshot.KeyPair, *x509.CertPool) {
 	cert := &x509.Certificate{
 		SerialNumber: big.NewInt(1),
 		Subject:      pkix.Name{CommonName: "Gatehouse OIDC integration"},
-		DNSNames:     []string{protectedHost, callbackHost, issuerHost},
-		NotBefore:    time.Now().Add(-time.Minute),
-		NotAfter:     time.Now().Add(time.Hour),
-		KeyUsage:     x509.KeyUsageDigitalSignature,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		DNSNames: []string{
+			protectedHost,
+			callbackHost,
+			issuerHost,
+			siblingHost,
+			adminHost,
+			adminCallbackHost,
+		},
+		NotBefore:   time.Now().Add(-time.Minute),
+		NotAfter:    time.Now().Add(time.Hour),
+		KeyUsage:    x509.KeyUsageDigitalSignature,
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}
 	der, err := x509.CreateCertificate(rand.Reader, cert, cert, &key.PublicKey, key)
 	if err != nil {
@@ -386,7 +405,7 @@ func (f *oidcFixture) transport(t *testing.T, edge string) *http.Transport {
 			switch name {
 			case issuerHost:
 				return dialer.DialContext(ctx, network, f.issuer)
-			case protectedHost, callbackHost:
+			case protectedHost, callbackHost, adminHost, adminCallbackHost, siblingHost:
 				return dialer.DialContext(ctx, network, edge)
 			default:
 				return nil, fmt.Errorf("unexpected fixture host %q", name)
@@ -440,7 +459,7 @@ func (f *oidcFixture) newReplica(
 
 func (f *oidcFixture) edgeSnapshot(port uint16, app, key, previous string) *snapshot.Snapshot {
 	backend := netip.MustParseAddrPort(app)
-	return &snapshot.Snapshot{
+	snap := &snapshot.Snapshot{
 		Config: &config.Config{
 			Ports: map[uint16]config.Port{port: {Identity: "direct"}},
 			LANBackends: []config.LANBackend{{
@@ -460,7 +479,7 @@ func (f *oidcFixture) edgeSnapshot(port uint16, app, key, previous string) *snap
 				ClientID:      testClient,
 				Callback:      callbackURL,
 				CookieDomain:  ".gatehouse.test",
-				RedirectHosts: []string{protectedHost},
+				RedirectHosts: []string{protectedHost, siblingHost},
 				Scopes: []string{
 					"openid",
 					"profile",
@@ -495,6 +514,22 @@ func (f *oidcFixture) edgeSnapshot(port uint16, app, key, previous string) *snap
 			},
 		},
 	}
+	snap.Config.Hosts[siblingHost] = snap.Config.Hosts[protectedHost]
+	snap.DataPlane.Hosts[siblingHost] = snap.DataPlane.Hosts[protectedHost]
+	admin := snap.Config.AuthClasses["user"]
+	admin.ClientID, admin.Callback = adminClient, adminCallbackURL
+	admin.RedirectHosts, admin.Groups = []string{adminHost}, []string{"test-admins"}
+	snap.Config.AuthClasses["admin"] = admin
+	for name, base := range map[string]string{adminHost: protectedHost, adminCallbackHost: callbackHost} {
+		registry := snap.Config.Hosts[base]
+		registry.Protection = strings.Replace(registry.Protection, ":user", ":admin", 1)
+		snap.Config.Hosts[name] = registry
+		snap.DataPlane.Hosts[name] = snap.DataPlane.Hosts[base]
+	}
+	// Use the same fixture key to exercise cryptographic class separation.
+	snap.DataPlane.OIDCSecrets["oidc-admin-client-secret"] = f.secret
+	snap.DataPlane.OIDCSecrets["cookie-admin-current"] = key
+	return snap
 }
 
 func testCookieKey() string {
@@ -549,6 +584,19 @@ identity_providers:
         grant_types: [authorization_code]
         response_types: [code]
         token_endpoint_auth_method: client_secret_basic
+      - client_id: gatehouse-admin-test
+        client_secret: '%s'
+        authorization_policy: one_factor
+        claims_policy: gateway
+        consent_mode: pre-configured
+        pre_configured_consent_duration: 1y
+        require_pkce: true
+        pkce_challenge_method: S256
+        redirect_uris: [https://admin-callback.gatehouse.test/oauth2/callback]
+        scopes: [openid, profile, email, groups]
+        grant_types: [authorization_code]
+        response_types: [code]
+        token_endpoint_auth_method: client_secret_basic
     jwks:
       - key_id: %%s
         algorithm: RS256
@@ -563,5 +611,5 @@ users:
     displayname: Gatehouse Tester
     password: '%s'
     email: tester@gatehouse.test
-    groups: [test-users]
+    groups: [test-users, test-admins]
 `
