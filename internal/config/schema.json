@@ -264,6 +264,7 @@
     },
     "authClass": {
       "type": "object",
+      "not": {"required": ["cookieDomain", "legacyCookieDomain"]},
       "additionalProperties": false,
       "required": [
         "issuer",
@@ -273,7 +274,6 @@
         "groups",
         "softExpiry",
         "hardExpiry",
-        "cookieDomain",
         "redirectHosts"
       ],
       "properties": {
@@ -290,7 +290,9 @@
         "groups": {"type": "array", "minItems": 0, "uniqueItems": true, "items": {"type": "string", "minLength": 1}},
         "softExpiry": {"type": "string", "minLength": 1},
         "hardExpiry": {"type": "string", "minLength": 1},
-        "cookieDomain": {
+        "cookieDomain": {"$ref": "#/definitions/authClass/properties/legacyCookieDomain", "description": "Deprecated alias for legacyCookieDomain."},
+        "legacyCookieDomain": {
+          "description": "Optional parent domain used only to expire earlier cookies.",
           "type": "string",
           "minLength": 1,
           "pattern": "^\\.?[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?(?:\\.[a-z0-9](?:[-a-z0-9]{0,61}[a-z0-9])?)+$",

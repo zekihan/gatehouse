@@ -252,7 +252,7 @@ func (c *Config) validateAuthClass(name string, class AuthClass) error {
 	_, issuerErr := endpoint(where+"/issuer", class.Issuer)
 	callback, callbackErr := endpoint(where+"/callback", class.Callback)
 	problems = append(problems, issuerErr, callbackErr, validateExpiry(where, class))
-	domain := strings.TrimPrefix(class.CookieDomain, ".")
+	domain := class.LegacyDomain()
 	if callbackErr == nil {
 		host := callback.Hostname()
 		if c.Hosts[host].Protection != "oidcCallback:"+name {
@@ -266,22 +266,26 @@ func (c *Config) validateAuthClass(name string, class AuthClass) error {
 			)
 		}
 		if callback.Path == "" || callback.RawQuery != "" || callback.ForceQuery ||
-			!inDomain(host, domain) {
+			(domain != "" && !inDomain(host, domain)) {
 			problems = append(
 				problems,
 				fmt.Errorf(
-					"%s/callback: requires a path on the cookie domain without a query",
+					"%s/callback: requires a path without a query and must match any legacy cookie domain",
 					where,
 				),
 			)
 		}
 	}
 	for index, host := range class.RedirectHosts {
-		if c.Hosts[host].Protection != "oidc:"+name || !inDomain(host, domain) {
+		if c.Hosts[host].Protection != "oidc:"+name || (domain != "" && !inDomain(host, domain)) {
 			problems = append(
 				problems,
-				fmt.Errorf("%s/redirectHosts/%d: must be an oidc:%s host in the cookie domain",
-					where, index, name),
+				fmt.Errorf(
+					"%s/redirectHosts/%d: must be an oidc:%s host and match any legacy cookie domain",
+					where,
+					index,
+					name,
+				),
 			)
 		}
 	}

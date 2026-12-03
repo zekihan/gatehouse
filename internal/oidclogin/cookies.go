@@ -40,12 +40,16 @@ func decodeKey(value string) cipher.AEAD {
 }
 
 func (c *Class) cookieName(purpose string) string {
-	return cookiePrefix + purpose + "-" + c.name
+	return hostCookiePrefix + purpose + "-" + c.name
 }
 
 func (c *Class) cookie(purpose, value string, lifetime time.Duration) *http.Cookie {
+	return authCookie(c.cookieName(purpose), "", value, lifetime)
+}
+
+func authCookie(name, domain, value string, lifetime time.Duration) *http.Cookie {
 	cookie := &http.Cookie{
-		Name: c.cookieName(purpose), Value: value, Domain: c.domain, Path: "/",
+		Name: name, Domain: domain, Value: value, Path: "/",
 		Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode,
 		MaxAge: int(lifetime.Round(time.Second) / time.Second),
 	}
@@ -56,38 +60,61 @@ func (c *Class) cookie(purpose, value string, lifetime time.Duration) *http.Cook
 	return cookie
 }
 
-func (c *Class) cookieContext(purpose string) []byte {
-	return []byte(c.cookieName(purpose) + "\x00" + c.domain + "\x00" + c.provider.issuer +
+func (c *Class) clearLegacyCookies(w http.ResponseWriter, r *http.Request) {
+	if c.legacyDomain == "" {
+		return
+	}
+	for _, purpose := range []string{sessionCookie, flowCookie} {
+		name := cookiePrefix + purpose + "-" + c.name
+		if _, err := r.Cookie(name); err == nil {
+			http.SetCookie(w, authCookie(name, c.legacyDomain, "", 0))
+		}
+	}
+}
+
+func (c *Class) context(purpose, host string) []byte {
+	return []byte(c.cookieName(purpose) + "\x00" + host + "\x00" + c.provider.issuer +
 		"\x00" + c.oauth.ClientID + "\x00" + c.oauth.RedirectURL)
+}
+
+func (c *Class) seal(purpose, host string, value any) (string, bool) {
+	plain, err := json.Marshal(value)
+	encoding := base64.RawURLEncoding
+	if err != nil || encoding.EncodedLen(len(plain)+c.keys.current.Overhead()) > maxCookieValue {
+		return "", false
+	}
+	//nolint:gosec // G407: NewGCMWithRandomNonce generates and prepends the nonce.
+	sealed := c.keys.current.Seal(nil, nil, plain, c.context(purpose, host))
+	return encoding.EncodeToString(sealed), true
 }
 
 func (c *Class) sealCookie(
 	w http.ResponseWriter,
-	purpose string,
+	purpose, host string,
 	value any,
 	lifetime time.Duration,
 ) bool {
-	plain, err := json.Marshal(value)
-	encoding := base64.RawURLEncoding
-	if err != nil || encoding.EncodedLen(len(plain)+c.keys.current.Overhead()) > maxCookieValue {
-		return false
+	sealed, ok := c.seal(purpose, host, value)
+	if ok {
+		http.SetCookie(w, c.cookie(purpose, sealed, lifetime))
 	}
-	//nolint:gosec // G407: NewGCMWithRandomNonce generates and prepends the nonce.
-	sealed := c.keys.current.Seal(nil, nil, plain, c.cookieContext(purpose))
-	http.SetCookie(w, c.cookie(purpose, encoding.EncodeToString(sealed), lifetime))
-	return true
+	return ok
 }
 
-func (c *Class) openCookie(r *http.Request, purpose string, value any) bool {
+func (c *Class) openCookie(r *http.Request, purpose, host string, value any) bool {
 	cookies := r.CookiesNamed(c.cookieName(purpose))
-	if len(cookies) != 1 || len(cookies[0].Value) > maxCookieValue {
+	return len(cookies) == 1 && c.open(purpose, host, cookies[0].Value, value)
+}
+
+func (c *Class) open(purpose, host, encoded string, value any) bool {
+	if len(encoded) > maxCookieValue {
 		return false
 	}
-	sealed, err := base64.RawURLEncoding.Strict().DecodeString(cookies[0].Value)
+	sealed, err := base64.RawURLEncoding.Strict().DecodeString(encoded)
 	if err != nil {
 		return false
 	}
-	context := c.cookieContext(purpose)
+	context := c.context(purpose, host)
 	plain, err := c.keys.current.Open(nil, nil, sealed, context)
 	if err != nil && c.keys.previous != nil {
 		plain, err = c.keys.previous.Open(nil, nil, sealed, context)

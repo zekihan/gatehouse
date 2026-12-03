@@ -112,15 +112,24 @@ type LANBackend struct {
 }
 
 type AuthClass struct {
-	Issuer        string   `json:"issuer"`
-	ClientID      string   `json:"clientID"`
-	Scopes        []string `json:"scopes"`
-	Callback      string   `json:"callback"`
-	Groups        []string `json:"groups"`
-	SoftExpiry    string   `json:"softExpiry"`
-	HardExpiry    string   `json:"hardExpiry"`
-	CookieDomain  string   `json:"cookieDomain"`
-	RedirectHosts []string `json:"redirectHosts"`
+	Issuer             string   `json:"issuer"`
+	ClientID           string   `json:"clientID"`
+	Scopes             []string `json:"scopes"`
+	Callback           string   `json:"callback"`
+	Groups             []string `json:"groups"`
+	SoftExpiry         string   `json:"softExpiry"`
+	HardExpiry         string   `json:"hardExpiry"`
+	CookieDomain       string   `json:"cookieDomain,omitempty"`
+	LegacyCookieDomain string   `json:"legacyCookieDomain,omitempty"`
+	RedirectHosts      []string `json:"redirectHosts"`
+}
+
+// LegacyDomain identifies parent-domain cookies to expire during migration.
+func (c AuthClass) LegacyDomain() string {
+	if c.LegacyCookieDomain != "" {
+		return strings.TrimPrefix(c.LegacyCookieDomain, ".")
+	}
+	return strings.TrimPrefix(c.CookieDomain, ".")
 }
 
 type DeviceTrust struct {

@@ -88,7 +88,12 @@ var securityValues = map[string][]string{
 }
 
 func securityHeaders(h http.Header) {
+	// Preserve the stricter policy on login redirects that carry one-use credentials.
+	noReferrer := h.Get("Referrer-Policy") == "no-referrer"
 	maps.Copy(h, securityValues)
+	if noReferrer {
+		h.Set("Referrer-Policy", "no-referrer")
+	}
 	h.Del("Server")
 	h.Del("X-Powered-By")
 }
