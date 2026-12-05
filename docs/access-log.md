@@ -14,6 +14,7 @@ are collected in both modes.
 | `client_ip` | string | Address resolved by the listener's source policy. Empty when unavailable. |
 | `client_identity` | string, optional | Validated identity reported by an authentication policy. |
 | `tls.version` | integer, optional | Negotiated TLS wire version, such as 772 for TLS 1.3. |
+| `tls.group` | string, optional | Negotiated key exchange group, such as `X25519MLKEM768`. |
 | `tls.sni` | string, optional | TLS server name sent by the client. |
 | `method` | string | Incoming HTTP method. |
 | `host` | string | Incoming HTTP authority, including the port when present. |
@@ -53,5 +54,5 @@ protocol failures that do not reach a request handler have no request access
 record. TLS handshake results are available in `gatehouse_tls_handshakes_total`.
 
 ```json
-{"time":"2026-11-28T00:00:00Z","request_id":"18ebf01956c40000-1","listener":8443,"client_ip":"192.0.2.1","tls.version":772,"tls.sni":"app.example.test","method":"GET","host":"app.example.test","path":"/objects","query":"Signature=[redacted]&page=[redacted]","proto":"HTTP/2.0","status":200,"bytes_in":0,"bytes_out":42,"duration_ms":3.1,"upstream_ms":2.5,"route":"app/web","backend":"app/web:8080"}
+{"time":"2026-11-28T00:00:00Z","request_id":"18ebf01956c40000-1","listener":8443,"client_ip":"192.0.2.1","tls.version":772,"tls.group":"X25519MLKEM768","tls.sni":"app.example.test","method":"GET","host":"app.example.test","path":"/objects","query":"Signature=[redacted]&page=[redacted]","proto":"HTTP/2.0","status":200,"bytes_in":0,"bytes_out":42,"duration_ms":3.1,"upstream_ms":2.5,"route":"app/web","backend":"app/web:8080"}
 ```

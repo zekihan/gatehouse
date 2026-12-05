@@ -102,6 +102,7 @@ func (c *requestConn) observeFailure(status int) {
 	if secure, ok := c.Conn.(*tls.Conn); ok {
 		state := secure.ConnectionState()
 		entry.TLSVersion, entry.SNI = state.Version, state.ServerName
+		entry.TLSGroup = tlsGroup(&state)
 	}
 	c.plane.writeAccess(entry)
 }

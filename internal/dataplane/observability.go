@@ -2,6 +2,7 @@ package dataplane
 
 import (
 	"bufio"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -117,6 +118,7 @@ type accessEntry struct {
 	ClientIP   string    `json:"client_ip"`
 	Identity   string    `json:"client_identity,omitempty"`
 	TLSVersion uint16    `json:"tls.version,omitempty"`
+	TLSGroup   string    `json:"tls.group,omitempty"`
 	SNI        string    `json:"tls.sni,omitempty"`
 	Method     string    `json:"method"`
 	Host       string    `json:"host"`
@@ -133,6 +135,14 @@ type accessEntry struct {
 	Route      string    `json:"route"`
 	Backend    string    `json:"backend"`
 	Deny       string    `json:"deny_reason,omitempty"`
+}
+
+// tlsGroup names the negotiated key exchange group, such as X25519MLKEM768.
+func tlsGroup(state *tls.ConnectionState) string {
+	if state.CurveID == 0 {
+		return ""
+	}
+	return state.CurveID.String()
 }
 
 func (r *requestRecord) policyDeny(reason string) {
@@ -156,6 +166,7 @@ func incomingRequest(r *http.Request) accessEntry {
 	}
 	if r.TLS != nil {
 		entry.TLSVersion, entry.SNI = r.TLS.Version, r.TLS.ServerName
+		entry.TLSGroup = tlsGroup(r.TLS)
 	}
 	return entry
 }

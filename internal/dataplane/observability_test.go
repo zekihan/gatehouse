@@ -249,12 +249,16 @@ func TestWireParseFailureLog(t *testing.T) {
 				})
 			}
 
-			checkWireParseLog(t, conn, &logs)
+			group := ""
+			if mode != redirectMode {
+				group = "X25519MLKEM768"
+			}
+			checkWireParseLog(t, conn, &logs, group)
 		})
 	}
 }
 
-func checkWireParseLog(t *testing.T, conn net.Conn, logs *synchronizedLog) {
+func checkWireParseLog(t *testing.T, conn net.Conn, logs *synchronizedLog, group string) {
 	t.Helper()
 	reader := bufio.NewReader(conn)
 	// A valid request first checks that keep-alive responses and the following
@@ -288,6 +292,11 @@ func checkWireParseLog(t *testing.T, conn net.Conn, logs *synchronizedLog) {
 	if entry.Status != http.StatusBadRequest || entry.Deny != "http_parse_error" ||
 		entry.Query != "" || entry.Referer != "" {
 		t.Fatalf("unexpected wire parse access entry: %+v", entry)
+	}
+	for _, line := range lines {
+		if got := readAccess(t, []byte(line)).TLSGroup; got != group {
+			t.Fatalf("tls.group = %q, want %q", got, group)
+		}
 	}
 }
 
