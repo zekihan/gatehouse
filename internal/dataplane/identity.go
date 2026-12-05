@@ -15,7 +15,10 @@ import (
 )
 
 func newPort(cfg config.Port, secrets map[string]map[string]string) (*edgePort, error) {
-	p := &edgePort{mode: cfg.Mode, identity: cfg.Identity, hosts: make(map[string]*edgeHost)}
+	p := &edgePort{
+		mode: cfg.Mode, identity: cfg.Identity, hybrid: cfg.TLSGroups == "hybrid",
+		hosts: make(map[string]*edgeHost),
+	}
 	for _, value := range cfg.TrustedCIDRs {
 		prefix, err := netip.ParsePrefix(value)
 		if err != nil {

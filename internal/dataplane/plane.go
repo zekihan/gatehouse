@@ -34,6 +34,10 @@ const (
 
 var groups = []tls.CurveID{tls.X25519MLKEM768, tls.X25519, tls.CurveP384, tls.CurveP521}
 
+// hybridGroups serves a listener with tlsGroups "hybrid": post-quantum hybrid
+// key exchange only, so a client without ML-KEM fails the handshake.
+var hybridGroups = []tls.CurveID{tls.SecP384r1MLKEM1024, tls.X25519MLKEM768}
+
 type RequestInfo struct {
 	Listener        uint16
 	Host            string
@@ -101,6 +105,7 @@ type compiled struct {
 
 type edgePort struct {
 	mode     string
+	hybrid   bool
 	identity string
 	trusted  []netip.Prefix
 	secret   string
@@ -207,6 +212,7 @@ func (s *compiled) compileHosts(input *snapshot.Snapshot, old *compiled) {
 				registry,
 				host,
 				input.DataPlane.AffinityKeys,
+				port.hybrid,
 			)
 			compiled.fence = newFence(input.Config, number, port, registry, host,
 				input.DataPlane.OIDCSecrets)
@@ -248,6 +254,7 @@ func (s *compiled) compileHost(
 	registry config.Host,
 	input snapshot.Host,
 	keys snapshot.AffinityKeys,
+	hybrid bool,
 ) *edgeHost {
 	h := new(edgeHost)
 	if input.Passthrough != nil {
@@ -267,7 +274,7 @@ func (s *compiled) compileHost(
 	}
 
 	if input.Certificate != nil {
-		h.tls = h.makeTLS(cfg, name, registry, input)
+		h.tls = h.makeTLS(cfg, name, registry, input, hybrid)
 	}
 	if h.tls == nil {
 		return h
@@ -288,6 +295,7 @@ func (h *edgeHost) makeTLS(
 	name string,
 	registry config.Host,
 	host snapshot.Host,
+	hybrid bool,
 ) *tls.Config {
 	cert, err := tls.X509KeyPair(host.Certificate.CertPEM, host.Certificate.KeyPEM)
 	if err != nil {
@@ -323,6 +331,9 @@ func (h *edgeHost) makeTLS(
 		if profile.MinVersion == "1.3" {
 			out.MinVersion = tls.VersionTLS13
 		}
+	}
+	if hybrid {
+		out.MinVersion, out.CurvePreferences = tls.VersionTLS13, hybridGroups
 	}
 	return out
 }

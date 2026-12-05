@@ -36,6 +36,9 @@ type Port struct {
 	TrustedCIDRs []string    `json:"trustedCIDRs,omitempty"`
 	Mode         string      `json:"mode,omitempty"`
 	EdgeSecret   *EdgeSecret `json:"edgeSecret,omitempty"`
+	// TLSGroups "hybrid" limits the listener to TLS 1.3 with post-quantum
+	// hybrid key exchange only; empty keeps the classical fallback.
+	TLSGroups string `json:"tlsGroups,omitempty"`
 }
 
 type EdgeSecret struct {

@@ -9,6 +9,7 @@ ports:
     identity: cloudflare
     trustedCIDRs: [10.42.0.0/16]
     edgeSecret: {header: X-Noqer-Edge-Auth, secret: cloudflare-edge-auth, keys: [current, previous]}
+    tlsGroups: hybrid
 clientCertProfiles:
   clients: {caSecret: mtls-clients-v1-trust, minVersion: "1.2", sessionTickets: false}
 forwardAuthClasses:

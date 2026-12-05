@@ -85,7 +85,8 @@
         "identity": {"enum": ["direct", "proxyProtocol", "cloudflare"]},
         "trustedCIDRs": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/definitions/cidr"}},
         "mode": {"enum": ["redirect"]},
-        "edgeSecret": {"$ref": "#/definitions/edgeSecret"}
+        "edgeSecret": {"$ref": "#/definitions/edgeSecret"},
+        "tlsGroups": {"enum": ["hybrid"]}
       },
       "allOf": [
         {
@@ -97,6 +98,10 @@
           "if": {"required": ["identity"], "properties": {"identity": {"const": "cloudflare"}}},
           "then": {"required": ["edgeSecret"], "not": {"required": ["mode"]}},
           "else": {"not": {"required": ["edgeSecret"]}}
+        },
+        {
+          "if": {"required": ["mode"]},
+          "then": {"not": {"required": ["tlsGroups"]}}
         }
       ]
     },

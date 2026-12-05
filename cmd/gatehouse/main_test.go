@@ -40,6 +40,13 @@ func TestValidate(t *testing.T) {
 			"",
 			"edgeSecret",
 		},
+		{"unknown TLS groups", "tlsGroups: hybrid", "tlsGroups: classical", "tlsGroups"},
+		{
+			"TLS groups on a redirect listener",
+			"  8000: {identity: direct, mode: redirect}",
+			"  8000: {identity: direct, mode: redirect, tlsGroups: hybrid}",
+			"/ports/8000",
+		},
 		{"bad trusted CIDR", "10.42.0.0/16", "10.42.0.1/16", "/ports/8445/trustedCIDRs/0"},
 		{"out of range listener", "  8443: {identity", "  65536: {identity", "65536"},
 		{
