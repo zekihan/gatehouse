@@ -62,10 +62,17 @@ func keyPair(obj *unstructured.Unstructured, host string, now time.Time) *snapsh
 		return nil
 	}
 	pub, ok := cert.Leaf.PublicKey.(*ecdsa.PublicKey)
-	if !ok || pub.Curve != elliptic.P256() || cert.Leaf.VerifyHostname(host) != nil {
+	if !ok || !servingCurve(pub.Curve) || cert.Leaf.VerifyHostname(host) != nil {
 		return nil
 	}
 	return &snapshot.KeyPair{
 		CertPEM: values[corev1.TLSCertKey], KeyPEM: values[corev1.TLSPrivateKeyKey],
 	}
+}
+
+// servingCurve reports whether a served certificate's ECDSA key is on an
+// accepted curve. Let's Encrypt issues P-256 and P-384; the private PKI moves
+// to P-521.
+func servingCurve(curve elliptic.Curve) bool {
+	return curve == elliptic.P256() || curve == elliptic.P384() || curve == elliptic.P521()
 }

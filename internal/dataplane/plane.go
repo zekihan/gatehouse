@@ -300,7 +300,7 @@ func (h *edgeHost) makeTLS(
 		}
 	}
 	public, ok := cert.Leaf.PublicKey.(*ecdsa.PublicKey)
-	if !ok || public.Curve != elliptic.P256() || cert.Leaf.VerifyHostname(name) != nil {
+	if !ok || !servingCurve(public.Curve) || cert.Leaf.VerifyHostname(name) != nil {
 		return nil
 	}
 	out := &tls.Config{
@@ -431,4 +431,11 @@ func connContext(ctx context.Context, c net.Conn) context.Context {
 		return context.WithValue(ctx, connKey{}, source)
 	}
 	return ctx
+}
+
+// servingCurve reports whether a served certificate's ECDSA key is on an
+// accepted curve. Let's Encrypt issues P-256 and P-384; the private PKI moves
+// to P-521.
+func servingCurve(curve elliptic.Curve) bool {
+	return curve == elliptic.P256() || curve == elliptic.P384() || curve == elliptic.P521()
 }
