@@ -2,6 +2,7 @@
 package crowdsec
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -24,6 +25,9 @@ type Bouncer struct {
 	endpoint string
 	key      func() (string, error)
 	client   *http.Client
+	material dependencytls.Material
+	reload   func() (dependencytls.Material, error)
+	insecure bool
 	active   atomic.Pointer[decisions]
 	now      func() time.Time
 }
@@ -43,7 +47,10 @@ type decision struct {
 }
 
 type TLSOptions struct {
-	Material              dependencytls.Material
+	Material dependencytls.Material
+	// Reload, when set, is read before every poll so a rotated CA bundle or
+	// client certificate takes effect without a restart.
+	Reload                func() (dependencytls.Material, error)
 	AllowInsecureLoopback bool
 }
 
@@ -55,14 +62,10 @@ func New(address string, key func() (string, error), options TLSOptions) (*Bounc
 	if u.RawQuery != "" || u.ForceQuery {
 		return nil, errors.New("CrowdSec LAPI base URL must not contain a query")
 	}
-	material := options.Material
-	if u.Scheme == "http" &&
-		(len(material.CA) != 0 || len(material.Cert) != 0 || len(material.Key) != 0) {
-		return nil, errors.New("CrowdSec LAPI CA or client certificate requires HTTPS")
-	}
-	tlsConfig, err := material.Config()
+	insecure := u.Scheme == "http"
+	transport, err := newTransport(options.Material, insecure)
 	if err != nil {
-		return nil, fmt.Errorf("CrowdSec LAPI TLS: %w", err)
+		return nil, err
 	}
 	if key == nil {
 		return nil, errors.New("CrowdSec LAPI key source is required")
@@ -70,12 +73,8 @@ func New(address string, key func() (string, error), options TLSOptions) (*Bounc
 	u = u.JoinPath("v1/decisions/stream")
 	u.RawQuery = "startup=true"
 	client := &http.Client{
-		Timeout: 25 * time.Second,
-		Transport: &http.Transport{
-			TLSClientConfig:     tlsConfig,
-			TLSHandshakeTimeout: 10 * time.Second,
-			IdleConnTimeout:     90 * time.Second,
-		},
+		Timeout:   25 * time.Second,
+		Transport: transport,
 		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
@@ -85,7 +84,25 @@ func New(address string, key func() (string, error), options TLSOptions) (*Bounc
 		endpoint: u.String(),
 		key:      key,
 		client:   client,
+		material: options.Material,
+		reload:   options.Reload,
+		insecure: insecure,
 		now:      time.Now,
+	}, nil
+}
+
+func newTransport(material dependencytls.Material, insecure bool) (*http.Transport, error) {
+	if insecure && (len(material.CA) != 0 || len(material.Cert) != 0 || len(material.Key) != 0) {
+		return nil, errors.New("CrowdSec LAPI CA or client certificate requires HTTPS")
+	}
+	tlsConfig, err := material.Config()
+	if err != nil {
+		return nil, fmt.Errorf("CrowdSec LAPI TLS: %w", err)
+	}
+	return &http.Transport{
+		TLSClientConfig:     tlsConfig,
+		TLSHandshakeTimeout: 10 * time.Second,
+		IdleConnTimeout:     90 * time.Second,
 	}, nil
 }
 
@@ -136,6 +153,9 @@ func (b *Bouncer) Metrics() observability.CrowdSecMetrics {
 }
 
 func (b *Bouncer) poll(ctx context.Context) error {
+	if err := b.refreshTLS(); err != nil {
+		return err
+	}
 	key, err := b.key()
 	if err != nil || strings.TrimSpace(key) == "" || strings.ContainsAny(key, "\r\n") {
 		return errors.New("CrowdSec LAPI key is unavailable or invalid")
@@ -161,6 +181,33 @@ func (b *Bouncer) poll(ctx context.Context) error {
 	}
 	next.updated = b.now()
 	b.active.Store(next)
+	return nil
+}
+
+// refreshTLS swaps the transport when the reloaded material differs. A failed
+// reload keeps the previous transport and fails this poll.
+func (b *Bouncer) refreshTLS() error {
+	if b.reload == nil {
+		return nil
+	}
+	material, err := b.reload()
+	if err != nil {
+		return fmt.Errorf("CrowdSec LAPI TLS material: %w", err)
+	}
+	if bytes.Equal(material.CA, b.material.CA) && bytes.Equal(material.Cert, b.material.Cert) &&
+		bytes.Equal(material.Key, b.material.Key) {
+		return nil
+	}
+	transport, err := newTransport(material, b.insecure)
+	if err != nil {
+		return err
+	}
+	previous := b.client.Transport
+	b.client.Transport = transport
+	b.material = material
+	if closer, ok := previous.(interface{ CloseIdleConnections() }); ok {
+		closer.CloseIdleConnections()
+	}
 	return nil
 }
 

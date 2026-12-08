@@ -96,7 +96,11 @@ func (p *policyFlags) start(ctx context.Context, stderr io.Writer) (edgePolicies
 		bouncer, err := crowdsec.New(p.lapi, func() (string, error) {
 			data, err := os.ReadFile(p.lapiKey)
 			return string(bytes.TrimSpace(data)), err
-		}, crowdsec.TLSOptions{Material: material, AllowInsecureLoopback: p.lapiAllowInsecureLoopback})
+		}, crowdsec.TLSOptions{
+			Material:              material,
+			Reload:                p.lapiTLSMaterial,
+			AllowInsecureLoopback: p.lapiAllowInsecureLoopback,
+		})
 		if err != nil {
 			return policies, nil, err
 		}

@@ -1,8 +1,15 @@
 package crowdsec
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"fmt"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -38,6 +45,61 @@ func TestPollVerifiesLAPITLS(t *testing.T) {
 	if err := bouncer.poll(t.Context()); err != nil || !bouncer.Ready() {
 		t.Fatalf("failed to install a snapshot from the trusted LAPI: %v", err)
 	}
+}
+
+func TestPollReloadsLAPITLS(t *testing.T) {
+	lapi := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, `{"new":[],"deleted":[]}`)
+	}))
+	t.Cleanup(lapi.Close)
+	other := unrelatedCA(t)
+	trusted := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: lapi.Certificate().Raw})
+	current := dependencytls.Material{CA: other}
+	var failure error
+	bouncer, err := New(lapi.URL, func() (string, error) { return "fixture", nil }, TLSOptions{
+		Material: current,
+		Reload:   func() (dependencytls.Material, error) { return current, failure },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := bouncer.poll(t.Context()); err == nil || bouncer.Ready() {
+		t.Fatal("accepted a snapshot signed by a CA outside the bundle")
+	}
+	current = dependencytls.Material{CA: append(other, trusted...)}
+	if err := bouncer.poll(t.Context()); err != nil || !bouncer.Ready() {
+		t.Fatalf("did not pick up the rotated CA bundle: %v", err)
+	}
+	failure = errors.New("unreadable")
+	if err := bouncer.poll(t.Context()); err == nil {
+		t.Fatal("polled with unreadable TLS material")
+	}
+	failure, current = nil, dependencytls.Material{CA: []byte("not PEM")}
+	if err := bouncer.poll(t.Context()); err == nil {
+		t.Fatal("polled with an invalid CA bundle")
+	}
+}
+
+func unrelatedCA(t *testing.T) []byte {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "unrelated"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageCertSign,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 }
 
 func TestIPScopeAcceptsCIDR(t *testing.T) {
