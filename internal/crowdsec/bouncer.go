@@ -228,6 +228,10 @@ func compile(active []decision, start time.Time) (*decisions, error) {
 func (d decision) prefix() (netip.Prefix, error) {
 	switch strings.ToLower(d.Scope) {
 	case "ip":
+		if strings.Contains(d.Value, "/") {
+			// Blocklists such as firehol_botscout_7d publish CIDRs under the Ip scope.
+			return parsePrefix(d.Value, "invalid CrowdSec IP decision")
+		}
 		ip, err := netip.ParseAddr(d.Value)
 		if err != nil || ip.Zone() != "" {
 			return netip.Prefix{}, errors.New("invalid CrowdSec IP decision")
@@ -235,17 +239,21 @@ func (d decision) prefix() (netip.Prefix, error) {
 		ip = ip.Unmap()
 		return netip.PrefixFrom(ip, ip.BitLen()), nil
 	case "range":
-		prefix, err := netip.ParsePrefix(d.Value)
-		if err != nil {
-			return netip.Prefix{}, errors.New("invalid CrowdSec range decision")
-		}
-		if prefix.Addr().Is4In6() && prefix.Bits() >= 96 {
-			prefix = netip.PrefixFrom(prefix.Addr().Unmap(), prefix.Bits()-96)
-		}
-		return prefix.Masked(), nil
+		return parsePrefix(d.Value, "invalid CrowdSec range decision")
 	default:
 		return netip.Prefix{}, nil
 	}
+}
+
+func parsePrefix(value, invalid string) (netip.Prefix, error) {
+	prefix, err := netip.ParsePrefix(value)
+	if err != nil {
+		return netip.Prefix{}, errors.New(invalid)
+	}
+	if prefix.Addr().Is4In6() && prefix.Bits() >= 96 {
+		prefix = netip.PrefixFrom(prefix.Addr().Unmap(), prefix.Bits()-96)
+	}
+	return prefix.Masked(), nil
 }
 
 func family(ip netip.Addr) int {

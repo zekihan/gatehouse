@@ -40,6 +40,21 @@ func TestPollVerifiesLAPITLS(t *testing.T) {
 	}
 }
 
+func TestIPScopeAcceptsCIDR(t *testing.T) {
+	start := time.Now()
+	next, err := decode(strings.NewReader(`{"new":[
+		{"type":"ban","scope":"Ip","value":"198.51.100.2/31","duration":"1h"},
+		{"type":"ban","scope":"Ip","value":"2001:db8::1/128","duration":"1h"}
+	],"deleted":[]}`), start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &Bouncer{now: func() time.Time { return start }}
+	b.active.Store(next)
+	expectBan(t, b, true, "198.51.100.2", "198.51.100.3", "2001:db8::1")
+	expectBan(t, b, false, "198.51.100.1", "198.51.100.4", "2001:db8::2")
+}
+
 func TestFullSnapshotsAcrossReplicas(t *testing.T) {
 	var mu sync.Mutex
 	var calls int
@@ -159,6 +174,7 @@ func TestInvalidFullSnapshot(t *testing.T) {
 		`{"new":[null],"deleted":[]}`,
 		`{"new":[{"type":"ban","scope":"Ip","value":"oops","duration":"1h"}],"deleted":[]}`,
 		`{"new":[{"type":"ban","scope":"Range","value":"192.0.2.0/99","duration":"1h"}],"deleted":[]}`,
+		`{"new":[{"type":"ban","scope":"Ip","value":"192.0.2.0/99","duration":"1h"}],"deleted":[]}`,
 		`{"new":[{"type":"ban","scope":"Ip","value":"192.0.2.1","duration":"oops"}],"deleted":[]}`,
 	}
 	for _, input := range inputs {
