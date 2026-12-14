@@ -11,7 +11,7 @@ import (
 	"sync"
 
 	"github.com/santhosh-tekuri/jsonschema/v6"
-	"go.yaml.in/yaml/v3"
+	"go.yaml.in/yaml/v4"
 
 	_ "embed"
 )
@@ -260,7 +260,7 @@ func decodeNode(node *yaml.Node, path string) (any, error) {
 			}
 			return value, nil
 		}
-	case yaml.DocumentNode, yaml.AliasNode:
+	case yaml.DocumentNode, yaml.AliasNode, yaml.StreamNode:
 	default:
 	}
 	return nil, fmt.Errorf("%s (line %d): unsupported YAML tag or alias", path, node.Line)
