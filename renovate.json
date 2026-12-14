@@ -2,5 +2,18 @@
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
     "local>zekihan/renovate-config"
+  ],
+  "packageRules": [
+    {
+      "description": "Gateway API modules and their conformance suite must move together",
+      "matchManagers": [
+        "gomod"
+      ],
+      "matchPackageNames": [
+        "sigs.k8s.io/gateway-api",
+        "sigs.k8s.io/gateway-api/conformance"
+      ],
+      "groupName": "gateway-api"
+    }
   ]
 }
