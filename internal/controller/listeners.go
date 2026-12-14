@@ -67,7 +67,7 @@ func (c *compiler) compileListeners() {
 	for _, address := range gw.Spec.Addresses {
 		gs.addresses = append(
 			gs.addresses,
-			gateway.GatewayStatusAddress(address),
+			gateway.GatewayStatusAddress{Type: address.Type, Value: address.Value},
 		)
 	}
 	sockets := make(map[socketHost]*listenerStatus)
