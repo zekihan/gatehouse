@@ -29,9 +29,15 @@ type ControllerState struct {
 
 func StateHandler(state func() State) http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {
+		body, err := json.Marshal(state())
+		if err != nil {
+			code := http.StatusInternalServerError
+			http.Error(w, http.StatusText(code), code)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
 		//nolint:errcheck // A failed response write cannot be recovered.
-		_ = json.NewEncoder(w).Encode(state())
+		_, _ = w.Write(append(body, '\n'))
 	}
 }

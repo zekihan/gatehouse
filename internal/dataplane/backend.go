@@ -187,7 +187,7 @@ func (b *backend) initTLS(trust config.DeviceTrust, input *snapshot.Backend) boo
 			return false
 		}
 		b.expires = expires
-		b.tls.InsecureSkipVerify = true // operator-owned, expiring device exception
+		b.tls.InsecureSkipVerify = true //nolint:gosec // Operator-configured, expiring per-service device exception.
 		return true
 	}
 	pool := x509.NewCertPool()
