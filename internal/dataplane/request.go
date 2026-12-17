@@ -57,6 +57,11 @@ func (p *Plane) serveRequest(
 		redirect(w, req)
 		return
 	}
+	// Read before serveTLSRequest strips the reserved edge headers; requestIP
+	// has already rejected a Cloudflare request without the edge secret.
+	if port.identity == "cloudflare" && p.opts.AccessLog != nil {
+		entry.EdgeGroup = edgeGroup(req.Header)
+	}
 	p.serveTLSRequest(state, port, w, req, &record)
 }
 

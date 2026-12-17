@@ -15,6 +15,7 @@ are collected in both modes.
 | `client_identity` | string, optional | Validated identity reported by an authentication policy. |
 | `tls.version` | integer, optional | Negotiated TLS wire version, such as 772 for TLS 1.3. |
 | `tls.group` | string, optional | Negotiated key exchange group, such as `X25519MLKEM768`. |
+| `edge.tls.group` | string, optional | On a `cloudflare` listener only, after the edge secret authenticated the request: the key exchange group the client negotiated with the Cloudflare edge, from the `X-Noqer-Edge-Kex-Group` request header (set by a zone transform rule from `cf.tls_client_key_exchange_group`), or `invalid` when the header is duplicated or not a group name. Every `X-Noqer-Edge-*` header is reserved and stripped before proxying. |
 | `tls.sni` | string, optional | TLS server name sent by the client. |
 | `method` | string | Incoming HTTP method. |
 | `host` | string | Incoming HTTP authority, including the port when present. |

@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -324,5 +325,118 @@ func TestTLSBackendSNI(t *testing.T) {
 		if status != want {
 			t.Errorf("%s got %d, want %d", path, status, want)
 		}
+	}
+}
+
+func TestEdgeGroup(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		values []string
+		want   string
+	}{
+		{name: "absent", want: ""},
+		{name: "hybrid", values: []string{"X25519MLKEM768"}, want: "X25519MLKEM768"},
+		{name: "classical", values: []string{"P-256"}, want: "P-256"},
+		{name: "duplicate", values: []string{"X25519", "X25519"}, want: "invalid"},
+		{name: "not a name", values: []string{"X25519; drop"}, want: "invalid"},
+		{name: "empty", values: []string{""}, want: "invalid"},
+		{name: "too long", values: []string{strings.Repeat("A", 33)}, want: "invalid"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			headers := http.Header{}
+			for _, value := range tc.values {
+				headers.Add(edgeKexHeader, value)
+			}
+			if got := edgeGroup(headers); got != tc.want {
+				t.Fatalf("edgeGroup = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestEdgeGroupIsLoggedOnlyFromTheAuthenticatedEdge(t *testing.T) {
+	var (
+		mu   sync.Mutex
+		seen []string
+	)
+	back := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		seen = append(seen, r.Header.Get(edgeKexHeader))
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer back.Close()
+	direct, directPort := newListener(t)
+	edge, edgePort := newListener(t)
+	pair, roots := makeCertificate(t)
+	backend := &snapshot.Backend{
+		Port:      80,
+		Endpoints: []string{strings.TrimPrefix(back.URL, "http://")},
+	}
+	host := snapshot.Host{
+		Certificate: pair,
+		Routes: []snapshot.Route{
+			{Name: "default", Path: "/", Namespace: "ns", Backend: backend},
+		},
+	}
+	input := testSnapshot(directPort, config.Port{Identity: "direct"}, host)
+	input.Config.Ports[edgePort] = config.Port{
+		Identity:     "cloudflare",
+		TrustedCIDRs: []string{"127.0.0.0/8"},
+		EdgeSecret: &config.EdgeSecret{
+			Header: "X-Edge-Test",
+			Secret: "edge",
+			Keys:   []string{"current"},
+		},
+	}
+	registry := input.Config.Hosts[fixtureHost]
+	registry.Ports = []uint16{directPort, edgePort}
+	input.Config.Hosts[fixtureHost] = registry
+	input.DataPlane.Ports[edgePort] = map[string]snapshot.Host{fixtureHost: host}
+	input.DataPlane.EdgeSecrets = map[string]map[string]string{
+		"edge": {"current": "synthetic-current"},
+	}
+	var logs synchronizedLog
+	p := New(Options{AccessLog: &logs})
+	if err := p.Update(input); err != nil {
+		t.Fatal(err)
+	}
+	startListener(t, direct, p, directPort, "")
+	startListener(t, edge, p, edgePort, "")
+	for _, l := range []net.Listener{edge, direct} {
+		req, err := http.NewRequestWithContext(
+			t.Context(),
+			http.MethodGet,
+			"https://"+fixtureHost+"/",
+			nil,
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set(edgeKexHeader, "X25519")
+		req.Header.Set("X-Edge-Test", "synthetic-current")
+		req.Header.Set("Cf-Connecting-Ip", "198.51.100.3")
+		if status, _, _ := doRequest(
+			t,
+			testClient(t, l, roots),
+			req,
+		); status != http.StatusNoContent {
+			t.Fatalf("status %d", status)
+		}
+	}
+	lines := strings.Split(strings.TrimSpace(logs.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("got %d access entries", len(lines))
+	}
+	if got := readAccess(t, []byte(lines[0])).EdgeGroup; got != "X25519" {
+		t.Fatalf("edge listener logged edge.tls.group %q", got)
+	}
+	if got := readAccess(t, []byte(lines[1])).EdgeGroup; got != "" {
+		t.Fatalf("direct listener logged edge.tls.group %q", got)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) != 2 || seen[0] != "" || seen[1] != "" {
+		t.Fatalf("the backend received the edge header: %q", seen)
 	}
 }

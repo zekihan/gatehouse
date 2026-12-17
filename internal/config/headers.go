@@ -17,7 +17,10 @@ func ReservedHeader(folded string) bool {
 		"x-noqer-edge-auth":
 		return true
 	}
+	// The x-noqer-edge- prefix is the Cloudflare edge's own channel, such as
+	// its key exchange group; only an authenticated edge request carries it.
 	return strings.HasPrefix(folded, "x-forwarded-") ||
+		strings.HasPrefix(folded, "x-noqer-edge-") ||
 		strings.HasPrefix(folded, "x-auth-request-") ||
 		strings.HasPrefix(folded, "x-authentik-") ||
 		strings.HasPrefix(folded, "x-mtls-")

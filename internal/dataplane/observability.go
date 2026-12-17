@@ -119,6 +119,7 @@ type accessEntry struct {
 	Identity   string    `json:"client_identity,omitempty"`
 	TLSVersion uint16    `json:"tls.version,omitempty"`
 	TLSGroup   string    `json:"tls.group,omitempty"`
+	EdgeGroup  string    `json:"edge.tls.group,omitempty"`
 	SNI        string    `json:"tls.sni,omitempty"`
 	Method     string    `json:"method"`
 	Host       string    `json:"host"`
@@ -135,6 +136,37 @@ type accessEntry struct {
 	Route      string    `json:"route"`
 	Backend    string    `json:"backend"`
 	Deny       string    `json:"deny_reason,omitempty"`
+}
+
+// edgeKexHeader carries the key exchange group the client negotiated with the
+// Cloudflare edge, set by a zone transform rule from
+// cf.tls_client_key_exchange_group.
+const edgeKexHeader = "X-Noqer-Edge-Kex-Group"
+
+// edgeGroup returns the edge's key exchange group from an authenticated
+// Cloudflare request, or "invalid" for a value that is not a group name.
+func edgeGroup(headers http.Header) string {
+	values := headers.Values(edgeKexHeader)
+	switch {
+	case len(values) == 0:
+		return ""
+	case len(values) > 1 || !groupName(values[0]):
+		return "invalid"
+	}
+	return values[0]
+}
+
+func groupName(value string) bool {
+	if value == "" || len(value) > 32 {
+		return false
+	}
+	for _, c := range value {
+		letter := c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z'
+		if !letter && (c < '0' || c > '9') && c != '-' && c != '_' {
+			return false
+		}
+	}
+	return true
 }
 
 // tlsGroup names the negotiated key exchange group, such as X25519MLKEM768.
