@@ -19,8 +19,8 @@ require (
 	k8s.io/apimachinery v0.38.0
 	k8s.io/client-go v0.38.0
 	sigs.k8s.io/controller-runtime v0.25.3
-	sigs.k8s.io/gateway-api v1.7.0
-	sigs.k8s.io/gateway-api/conformance v1.7.0
+	sigs.k8s.io/gateway-api v1.7.1
+	sigs.k8s.io/gateway-api/conformance v1.7.1
 )
 
 require (
