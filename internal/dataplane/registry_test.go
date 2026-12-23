@@ -140,3 +140,30 @@ func checkRegistryPath(t *testing.T, client *http.Client, path string, want int)
 		t.Errorf("GET %s returned %d, want %d", path, got, want)
 	}
 }
+
+func TestRegistryDenyIgnoresCase(t *testing.T) {
+	deny := &config.Deny{
+		Exact:    []string{"/api/server/license"},
+		Prefixes: []string{"/api/admin", "/Jobs/"},
+	}
+	for path, want := range map[string]bool{
+		"/api/admin/users":      true,
+		"/api/Admin/users":      true,
+		"/API/ADMIN":            true,
+		"/api/Server/License":   true,
+		"/jobs/1":               true,
+		"/api/job\u017f":        false,
+		"/job\u017f":            true,
+		"/api/administrators":   false,
+		"/api/server/licenses":  false,
+		"/api/server/license/x": false,
+		"/":                     false,
+	} {
+		if got := denied(deny, path); got != want {
+			t.Errorf("denied(%q) = %t, want %t", path, got, want)
+		}
+	}
+	if denied(nil, "/api/admin") {
+		t.Error("nil deny rejected a path")
+	}
+}

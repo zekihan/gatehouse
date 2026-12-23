@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/zekihan/gatehouse/internal/config"
 	"github.com/zekihan/gatehouse/internal/snapshot"
@@ -145,11 +146,29 @@ func prefixMatch(p, prefix string) bool {
 		strings.HasPrefix(p, prefix) && len(p) > len(prefix) && p[len(prefix)] == '/'
 }
 
+// denied ignores letter case, because many backends route paths without it: a
+// deny for /api/admin must also stop /api/Admin.
 func denied(deny *config.Deny, p string) bool {
-	return deny != nil &&
-		(slices.Contains(deny.Exact, p) || slices.ContainsFunc(deny.Prefixes, func(prefix string) bool {
-			return prefixMatch(p, strings.TrimRight(prefix, "/"))
-		}))
+	if deny == nil {
+		return false
+	}
+	p = foldCase(p)
+	return slices.ContainsFunc(deny.Exact, func(exact string) bool {
+		return p == foldCase(exact)
+	}) || slices.ContainsFunc(deny.Prefixes, func(prefix string) bool {
+		return prefixMatch(p, foldCase(strings.TrimRight(prefix, "/")))
+	})
+}
+
+// foldCase maps each letter to one member of its Unicode case-folding set.
+func foldCase(p string) string {
+	return strings.Map(func(r rune) rune {
+		lowest := r
+		for next := unicode.SimpleFold(r); next != r; next = unicode.SimpleFold(next) {
+			lowest = min(lowest, next)
+		}
+		return lowest
+	}, p)
 }
 
 func normalizedPath(r *http.Request) (string, bool) {
