@@ -1,6 +1,7 @@
 package oidclogin
 
 import (
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/rsa"
 	"encoding/json"
@@ -48,7 +49,7 @@ func (f *fakeIssuer) RoundTrip(r *http.Request) (*http.Response, error) {
 			"authorization_endpoint":"`+fixtureIssuer+`/authorize",
 			"token_endpoint":"`+fixtureIssuer+`/token",
 			"jwks_uri":"`+fixtureIssuer+`/jwks",
-			"id_token_signing_alg_values_supported":["RS256","ES256","HS256","none"]
+			"id_token_signing_alg_values_supported":["RS256","ES256","ML-DSA-65","HS256","none"]
 		}`), nil
 	case "/token":
 		body := `{"access_token":"disposable","token_type":"Bearer","id_token":"` + f.token + `"}`
@@ -293,4 +294,42 @@ func TestUnknownJWKSKeyRefreshIsRateLimited(t *testing.T) {
 			t.Fatalf("concurrent unknown keys triggered %d JWKS fetches in total, want 2", hits)
 		}
 	})
+}
+
+func TestMLDSAKeyBesideRSA(t *testing.T) {
+	t.Parallel()
+	rsaKey := newRSA(t)
+	key, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := mldsa.GenerateKey(mldsa.MLDSA65())
+	if err != nil {
+		t.Fatal(err)
+	}
+	issuer := &fakeIssuer{}
+	issuer.setJWKS(http.StatusOK, jwksOf(t, rsaJWK(rsaKey, "rsa"), jose.JSONWebKey{
+		Key: key.PublicKey(), KeyID: "mldsa", Algorithm: string(jose.MLDSA65), Use: "sig",
+	}), nil)
+	class := issuer.class()
+	claims := fixtureClaims(time.Now())
+	for _, test := range []struct {
+		name string
+		tok  string
+		ok   bool
+	}{
+		{"rsa", signClaims(t, jose.RS256, rsaKey, "rsa", claims), true},
+		{"mldsa", signClaims(t, jose.MLDSA65, key, "mldsa", claims), true},
+		{"wrong mldsa key", signClaims(t, jose.MLDSA65, other, "mldsa", claims), false},
+		{"rsa under mldsa kid", signClaims(t, jose.RS256, rsaKey, "mldsa", claims), false},
+	} {
+		issuer.setToken(test.tok)
+		_, err := exchangeFixture(t, class)
+		if (err == nil) != test.ok {
+			t.Errorf("%s: err = %v, want accepted %v", test.name, err, test.ok)
+		}
+		if err != nil && !errors.Is(err, errToken) {
+			t.Errorf("%s: err = %v, want errToken", test.name, err)
+		}
+	}
 }
