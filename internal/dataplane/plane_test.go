@@ -45,7 +45,10 @@ func startListener(t *testing.T, l net.Listener, plane *Plane, port uint16, mode
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	go func() { done <- plane.serve(ctx, port, mode, l) }()
+	if state := plane.state.Load(); state != nil && state.ports[port].mode != mode {
+		t.Fatal("unexpected fixture listener mode")
+	}
+	go func() { done <- plane.serve(ctx, port, l) }()
 	t.Cleanup(func() {
 		cancel()
 		if err := <-done; err != nil {

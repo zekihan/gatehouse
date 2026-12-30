@@ -253,7 +253,6 @@ type edgeListener struct {
 	net.Listener
 
 	port    uint16
-	mode    string
 	proxy   *Plane
 	done    <-chan struct{}
 	cancel  context.CancelFunc
@@ -268,11 +267,10 @@ func wrapListener(
 	listener net.Listener,
 	plane *Plane,
 	port uint16,
-	mode string,
 ) *edgeListener {
 	ctx, cancel := context.WithCancel(parent)
 	l := &edgeListener{
-		Listener: listener, port: port, mode: mode, proxy: plane, done: ctx.Done(), cancel: cancel,
+		Listener: listener, port: port, proxy: plane, done: ctx.Done(), cancel: cancel,
 		ready: make(chan net.Conn), gate: plane.metrics.gateFor(port), stopped: make(chan struct{}),
 	}
 	go l.run(ctx, streams)
@@ -308,7 +306,7 @@ func (l *edgeListener) run(ctx, streams context.Context) {
 			return
 		}
 		port := l.proxy.state.Load().ports[l.port]
-		if port == nil || port.mode != l.mode {
+		if port == nil {
 			_ = c.Close()
 			continue
 		}

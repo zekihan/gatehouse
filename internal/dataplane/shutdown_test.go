@@ -38,7 +38,7 @@ func runUntilShutdown(
 	t.Cleanup(stop)
 	listener := shutdownListener{Listener: socket, closed: make(chan struct{})}
 	done := make(chan error, 1)
-	go func() { done <- p.serve(ctx, port, "", listener) }()
+	go func() { done <- p.serve(ctx, port, listener) }()
 	return func() <-chan error {
 		t.Helper()
 		stop()

@@ -19,6 +19,16 @@ a RoleBinding. Apply the same pattern for additional public trust ConfigMaps.
 For a cross-namespace Gateway API reference, the target namespace also
 needs a ReferenceGrant.
 
+Gatehouse binds added ports before activating a new operator revision. If a
+port is unavailable, the previous revision keeps serving and the controller
+retries automatically. Check `/state` for the active revision and rejection
+flag. Trust and route changes still apply during a retry. A replica with no
+active revision stays unready until it can bind all configured ports.
+
+On SIGTERM, Gatehouse stops accepting connections and gives active requests
+and tunnels up to 20 seconds to finish. Allow time for this drain when
+setting the Pod termination grace period.
+
 For each OIDC class, `gatehouse-bootstrap` supplies
 `oidc-<class>-client-secret`, `cookie-<class>-current`, and
 `cookie-<class>-previous`. Cookie keys are base64-encoded 32-byte values.

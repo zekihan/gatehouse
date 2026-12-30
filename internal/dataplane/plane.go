@@ -15,7 +15,6 @@ import (
 	"net/http"
 	"net/netip"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -83,6 +82,7 @@ type Plane struct {
 	opts         Options
 	state        atomic.Pointer[compiled]
 	updateMu     sync.Mutex
+	listeners    *listenerSet
 	metrics      metrics
 	logMu        sync.Mutex
 	serving      atomic.Bool
@@ -144,14 +144,22 @@ func (p *Plane) Ready() bool {
 // Update compiles and activates a snapshot. Invalid app objects are denied at
 // their existing match, so they cannot expose a broader route.
 func (p *Plane) Update(input *snapshot.Snapshot) error {
-	if input == nil || input.Config == nil || input.DataPlane == nil {
-		return errors.New("operator configuration and data plane are required")
-	}
 	p.updateMu.Lock()
 	defer p.updateMu.Unlock()
+	next, err := p.compile(input)
+	if err != nil || next == p.state.Load() {
+		return err
+	}
+	return p.activate(next, p.listeners)
+}
+
+func (p *Plane) compile(input *snapshot.Snapshot) (*compiled, error) {
+	if input == nil || input.Config == nil || input.DataPlane == nil {
+		return nil, errors.New("operator configuration and data plane are required")
+	}
 	old := p.state.Load()
 	if old != nil && input.Digest != "" && old.digest == input.Digest {
-		return nil
+		return old, nil
 	}
 	next := &compiled{
 		digest: input.Digest, ports: make(map[uint16]*edgePort), registry: input.Config.Hosts,
@@ -174,7 +182,7 @@ func (p *Plane) Update(input *snapshot.Snapshot) error {
 	for number, options := range input.Config.Ports {
 		port, err := newPort(options, input.DataPlane.EdgeSecrets)
 		if err != nil {
-			return fmt.Errorf("listener %d: %w", number, err)
+			return nil, fmt.Errorf("listener %d: %w", number, err)
 		}
 		if port.secret != "" {
 			next.edgeHeaders[config.FoldHeader(port.secret)] = true
@@ -183,8 +191,25 @@ func (p *Plane) Update(input *snapshot.Snapshot) error {
 	}
 	next.compileForwardAuth(input)
 	next.compileHosts(input, old)
-	p.state.Store(next)
-	if old != nil {
+	return next, nil
+}
+
+// activate holds updateMu. Every required socket must be bound before swapping
+// state or revoking any streams belonging to the serving snapshot.
+func (p *Plane) activate(next *compiled, listeners *listenerSet) error {
+	var added map[uint16]net.Listener
+	if listeners != nil {
+		var err error
+		added, err = listeners.prepare(next.ports)
+		if err != nil {
+			return err
+		}
+	}
+	old := p.state.Swap(next)
+	if listeners != nil {
+		listeners.commit(p, next.ports, added)
+	}
+	if old != nil && old != next {
 		old.revokeChanged(next)
 		for _, transport := range old.transports {
 			transport.CloseIdleConnections()
@@ -348,67 +373,25 @@ func (h *edgeHost) tlsAvailable(now time.Time) bool {
 	return !now.Before(leaf.NotBefore) && now.Before(leaf.NotAfter)
 }
 
-// Serve binds the operator's configured ports and serves until canceled.
-// The controller can update request policy and trust through Update.
-func (p *Plane) Serve(ctx context.Context, bindIP string) error {
-	state := p.state.Load()
-	if state == nil || len(state.ports) == 0 {
-		return errors.New("no snapshot listeners")
-	}
-	listeners := make(map[uint16]net.Listener, len(state.ports))
-	defer func() {
-		for _, listener := range listeners {
-			_ = listener.Close()
-		}
-	}()
-	for number := range state.ports {
-		addr := net.JoinHostPort(bindIP, strconv.Itoa(int(number)))
-		var cfg net.ListenConfig
-		listener, err := cfg.Listen(ctx, "tcp", addr)
-		if err != nil {
-			return fmt.Errorf("bind %s: %w", addr, err)
-		}
-		listeners[number] = listener
-	}
-
-	p.serving.Store(true)
-	if p.opts.OnListening != nil {
-		p.opts.OnListening()
-	}
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	results := make(chan error, len(listeners))
-	var workers sync.WaitGroup
-	defer workers.Wait()
-	for number, listener := range listeners {
-		mode := state.ports[number].mode
-		workers.Go(func() { results <- p.serve(ctx, number, mode, listener) })
-	}
-	var err error
-	select {
-	case err = <-results:
-	case <-ctx.Done():
-	}
-	p.serving.Store(false)
-	cancel()
-	return err
-}
-
 func (p *Plane) serve(
 	ctx context.Context,
 	number uint16,
-	mode string,
 	listener net.Listener,
 ) error {
 	// Stop accepting and preparing connections immediately. Active requests keep
 	// their own cancellation, expiry and revocation until the drain deadline.
 	requests, stopRequests := context.WithCancel(context.WithoutCancel(ctx))
 	defer stopRequests()
-	l := wrapListener(ctx, requests, listener, p, number, mode)
+	l := wrapListener(ctx, requests, listener, p, number)
 	server := &http.Server{
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if conn, ok := r.Context().Value(requestConnKey{}).(*requestConn); ok {
 				conn.handled = true
+			}
+			// A keep-alive connection retains the protocol used at admission.
+			mode := ""
+			if r.TLS == nil {
+				mode = redirectMode
 			}
 			p.serveRequest(number, mode, w, r)
 		}),
@@ -419,12 +402,10 @@ func (p *Plane) serve(
 		ConnContext:                  connContext,
 		ConnState:                    requestConnState,
 		BaseContext:                  func(net.Listener) context.Context { return requests },
-	}
-	if mode != redirectMode {
-		server.TLSConfig = &tls.Config{
+		TLSConfig: &tls.Config{
 			MinVersion: tls.VersionTLS12,
 			NextProtos: []string{"h2", "http/1.1"},
-		}
+		},
 	}
 	// Cancellation unblocks edgeListener.Accept and Serve closes the listener.
 	err := server.Serve(l)
