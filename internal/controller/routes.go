@@ -470,7 +470,10 @@ func applyRewrite(route *snapshot.Route, rewrite *gateway.HTTPURLRewriteFilter) 
 		case gateway.FullPathHTTPPathModifier:
 			result.Path = value(rewrite.Path.ReplaceFullPath, "")
 		case gateway.PrefixMatchHTTPPathModifier:
-			result.Path = value(rewrite.Path.ReplacePrefixMatch, "")
+			if rewrite.Path.ReplacePrefixMatch == nil {
+				return false
+			}
+			result.Path = *rewrite.Path.ReplacePrefixMatch
 			result.Prefix = true
 		default:
 			return false

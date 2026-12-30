@@ -325,6 +325,10 @@ func TestRouteHeadersAndRewrites(t *testing.T) {
 		snapshot.Host{Certificate: pair, Routes: []snapshot.Route{
 			{Name: "root", Path: "/", Backend: be},
 			{
+				Name: "strip", Path: "/catalog/", Backend: be,
+				Rewrite: &snapshot.Rewrite{Prefix: true},
+			},
+			{
 				Name:    "prefix",
 				Path:    "/apps",
 				Backend: be,
@@ -383,6 +387,10 @@ func TestRouteHeadersAndRewrites(t *testing.T) {
 		code      int
 		want      string
 	}{
+		{path: "/catalog", code: 200, want: "/|127.0.0.1|127.0.0.1|||"},
+		{path: "/catalog/", code: 200, want: "/|127.0.0.1|127.0.0.1|||"},
+		{path: "/catalog/item?x=%2b", code: 200, want: "/item?x=%2b|127.0.0.1|127.0.0.1|||"},
+		{path: "/catalog/private", code: 403},
 		{path: "/apps/a?needle=true&z=1", code: 200, want: "/winner?needle=true&z=1|127.0.0.1|127.0.0.1|||set"},
 		{path: "/apps/a?z=1", code: 200, want: "/service/a?z=1|127.0.0.1|127.0.0.1|||"},
 		{path: "/apps2/../%61pp?x=%2b&bad=%zz", code: 200, want: "/apps2/../%61pp?x=%2b&bad=%zz|127.0.0.1|127.0.0.1|||"},
