@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -104,8 +105,8 @@ func runKubernetes(
 		return err
 	}
 	defer func() { _ = listener.Close() }()
-	go func() { failures <- server.Serve(listener) }()
-	go func() { failures <- rec.Run(ctx) }()
+	runtime.workers.Go(func() { failures <- server.Serve(listener) })
+	runtime.workers.Go(func() { failures <- rec.Run(ctx) })
 	select {
 	case <-ctx.Done():
 		err = nil
@@ -115,7 +116,9 @@ func runKubernetes(
 		}
 	}
 	cancel()
-	return errors.Join(err, server.Close())
+	err = errors.Join(err, server.Close())
+	runtime.workers.Wait()
+	return err
 }
 
 func kubernetesConfig(kubeconfig string) (*rest.Config, error) {
@@ -162,6 +165,7 @@ func managementServer(
 // edgeRuntime serializes socket changes. Same-topology installs swap only the
 // snapshot, so normal API changes leave the listening sockets open.
 type edgeRuntime struct {
+	workers    sync.WaitGroup
 	plane      *dataplane.Plane
 	listening  chan struct{}
 	serving    atomic.Bool
@@ -201,14 +205,14 @@ func (e *edgeRuntime) install(
 	serving, stop := context.WithCancel(ctx)
 	stopped := make(chan error, 1)
 	e.closeServe, e.stopped = stop, stopped
-	go func() {
+	e.workers.Go(func() {
 		err := e.plane.Serve(serving, bind)
 		e.serving.Store(false)
 		stopped <- err
 		if err != nil && serving.Err() == nil {
 			failures <- err
 		}
-	}()
+	})
 	select {
 	case <-e.listening:
 		e.topology = topology

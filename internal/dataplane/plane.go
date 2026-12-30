@@ -80,13 +80,14 @@ type Options struct {
 }
 
 type Plane struct {
-	opts     Options
-	state    atomic.Pointer[compiled]
-	updateMu sync.Mutex
-	metrics  metrics
-	logMu    sync.Mutex
-	serving  atomic.Bool
-	stages   handshakeStages
+	opts         Options
+	state        atomic.Pointer[compiled]
+	updateMu     sync.Mutex
+	metrics      metrics
+	logMu        sync.Mutex
+	serving      atomic.Bool
+	drainTimeout time.Duration
+	stages       handshakeStages
 }
 
 type compiled struct {
@@ -131,12 +132,12 @@ type edgeHost struct {
 }
 
 func New(opts Options) *Plane {
-	return &Plane{opts: opts, stages: defaultHandshakeStages}
+	return &Plane{opts: opts, stages: defaultHandshakeStages, drainTimeout: 20 * time.Second}
 }
 
 func (p *Plane) Ready() bool {
 	state := p.state.Load()
-	return state != nil && (p.opts.PolicyReady == nil ||
+	return p.serving.Load() && state != nil && (p.opts.PolicyReady == nil ||
 		p.opts.PolicyReady(state.defaults.CrowdSec))
 }
 
@@ -371,7 +372,6 @@ func (p *Plane) Serve(ctx context.Context, bindIP string) error {
 	}
 
 	p.serving.Store(true)
-	defer p.serving.Store(false)
 	if p.opts.OnListening != nil {
 		p.opts.OnListening()
 	}
@@ -384,7 +384,12 @@ func (p *Plane) Serve(ctx context.Context, bindIP string) error {
 		mode := state.ports[number].mode
 		workers.Go(func() { results <- p.serve(ctx, number, mode, listener) })
 	}
-	err := <-results
+	var err error
+	select {
+	case err = <-results:
+	case <-ctx.Done():
+	}
+	p.serving.Store(false)
 	cancel()
 	return err
 }
@@ -395,7 +400,11 @@ func (p *Plane) serve(
 	mode string,
 	listener net.Listener,
 ) error {
-	l := wrapListener(ctx, listener, p, number, mode)
+	// Stop accepting and preparing connections immediately. Active requests keep
+	// their own cancellation, expiry and revocation until the drain deadline.
+	requests, stopRequests := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopRequests()
+	l := wrapListener(ctx, requests, listener, p, number, mode)
 	server := &http.Server{
 		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if conn, ok := r.Context().Value(requestConnKey{}).(*requestConn); ok {
@@ -409,7 +418,7 @@ func (p *Plane) serve(
 		ErrorLog:                     log.New(io.Discard, "", 0),
 		ConnContext:                  connContext,
 		ConnState:                    requestConnState,
-		BaseContext:                  func(net.Listener) context.Context { return ctx },
+		BaseContext:                  func(net.Listener) context.Context { return requests },
 	}
 	if mode != redirectMode {
 		server.TLSConfig = &tls.Config{
@@ -417,16 +426,23 @@ func (p *Plane) serve(
 			NextProtos: []string{"h2", "http/1.1"},
 		}
 	}
-	stop := context.AfterFunc(ctx, func() {
-		_ = l.Close()
-		_ = server.Close()
-	})
-	defer stop()
+	// Cancellation unblocks edgeListener.Accept and Serve closes the listener.
 	err := server.Serve(l)
-	if ctx.Err() != nil || errors.Is(err, http.ErrServerClosed) {
-		return nil
+	if ctx.Err() == nil && !errors.Is(err, http.ErrServerClosed) {
+		_ = server.Close()
+		return err
 	}
-	return err
+	drain, cancel := context.WithTimeout(requests, p.drainTimeout)
+	defer cancel()
+	if server.Shutdown(drain) == nil {
+		select {
+		case <-l.stopped:
+			return nil
+		case <-drain.Done():
+		}
+	}
+	stopRequests()
+	return server.Close()
 }
 
 type connKey struct{}

@@ -231,11 +231,13 @@ type countedConn struct {
 
 	open   *atomic.Int64
 	closed atomic.Bool
+	drain  *sync.WaitGroup
 }
 
 func (c *countedConn) Close() error {
 	if c.closed.CompareAndSwap(false, true) {
 		c.open.Add(-1)
+		defer c.drain.Done()
 	}
 	return c.Conn.Close()
 }
@@ -262,7 +264,7 @@ type edgeListener struct {
 }
 
 func wrapListener(
-	parent context.Context,
+	parent, streams context.Context,
 	listener net.Listener,
 	plane *Plane,
 	port uint16,
@@ -273,7 +275,7 @@ func wrapListener(
 		Listener: listener, port: port, mode: mode, proxy: plane, done: ctx.Done(), cancel: cancel,
 		ready: make(chan net.Conn), gate: plane.metrics.gateFor(port), stopped: make(chan struct{}),
 	}
-	go l.run(ctx)
+	go l.run(ctx, streams)
 	return l
 }
 
@@ -293,7 +295,7 @@ func (l *edgeListener) Close() error {
 	return l.Listener.Close()
 }
 
-func (l *edgeListener) run(ctx context.Context) {
+func (l *edgeListener) run(ctx, streams context.Context) {
 	open := l.proxy.metrics.connectionsFor(l.port)
 	var workers sync.WaitGroup
 	defer close(l.stopped)
@@ -316,12 +318,14 @@ func (l *edgeListener) run(ctx context.Context) {
 			continue
 		}
 		open.Add(1)
-		tracked := &countedConn{Conn: c, open: open}
+		// Server.Shutdown cannot see hijacked connections or TLS passthrough.
+		workers.Add(1)
+		tracked := &countedConn{Conn: c, open: open, drain: &workers}
 		workers.Go(func() {
 			ready, upstream, fence := l.prepare(ctx, tracked, port, slot)
 			slot.leave()
 			if upstream != nil {
-				streamCtx, finish := fence.track(ctx, time.Time{})
+				streamCtx, finish := fence.track(streams, time.Time{})
 				defer finish()
 				splice(streamCtx, ready, upstream, defaultDeadline)
 			} else if ready != nil {
