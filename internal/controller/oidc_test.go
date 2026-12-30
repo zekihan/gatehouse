@@ -60,6 +60,35 @@ func TestBootstrapRequiresConfiguredOIDCClasses(t *testing.T) {
 	}
 }
 
+func TestBootstrapKeyEncodingMatchesConsumer(t *testing.T) {
+	t.Parallel()
+	op := key{configMaps, "gatehouse", "operator"}
+	id := key{secrets, op.namespace, bootstrapSecret}
+	encoded := base64.StdEncoding.EncodeToString(make([]byte, 32))
+	// The standard decoder accepts nonzero padding bits. The OIDC cookie
+	// decoder uses strict base64, while the legacy bootstrap keys do not.
+	noncanonical := encoded[:len(encoded)-2] + "B="
+	values := map[string]string{
+		"crowdsec-lapi-key": "disposable",
+		"gossip-current":    noncanonical, "gossip-previous": encoded,
+		affinityCurrent: noncanonical, affinityPrevious: encoded,
+		"oidc-team-client-secret": "disposable-client",
+		"cookie-team-current":     encoded, "cookie-team-previous": encoded,
+	}
+	required, _ := requiredWatches(
+		op,
+		&config.Config{AuthClasses: map[string]config.AuthClass{"team": {}}},
+	)
+	if !bootstrapReady(objectsWithSecret(id, values), required, time.Now()) {
+		t.Error("changing OIDC readiness must preserve existing affinity and gossip key decoding")
+	}
+	values["gossip-current"], values[affinityCurrent] = encoded, encoded
+	values["cookie-team-previous"] = noncanonical
+	if bootstrapReady(objectsWithSecret(id, values), required, time.Now()) {
+		t.Error("OIDC cookie validation must match the runtime decoder")
+	}
+}
+
 func TestOIDCSnapshotCredentials(t *testing.T) {
 	t.Parallel()
 	id := key{secrets, "gatehouse", bootstrapSecret}

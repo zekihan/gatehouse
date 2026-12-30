@@ -15,6 +15,7 @@ import (
 type requirement struct {
 	required    []string
 	encodedKeys []string
+	cookieKeys  []string
 	edgeKeys    []string
 	ca          bool
 }
@@ -47,7 +48,7 @@ func requiredWatches(op key, cfg *config.Config) (map[key]requirement, map[key]b
 	for class := range cfg.AuthClasses {
 		names := oidclogin.CredentialNames(class)
 		bootstrap.required = append(bootstrap.required, names[0])
-		bootstrap.encodedKeys = append(bootstrap.encodedKeys, names[1:]...)
+		bootstrap.cookieKeys = append(bootstrap.cookieKeys, names[1:]...)
 	}
 	required := map[key]requirement{bootstrapID: bootstrap}
 	named := map[key]bool{
@@ -98,6 +99,11 @@ func bootstrapReady(objects Objects, requirements map[key]requirement, now time.
 				return false
 			}
 		}
+		for _, field := range req.cookieKeys {
+			if !oidclogin.ValidCookieKey(string(data[field])) {
+				return false
+			}
+		}
 		for _, field := range req.edgeKeys {
 			if _, valid := config.EdgeCredential(string(data[field])); !valid {
 				return false
@@ -108,7 +114,7 @@ func bootstrapReady(objects Objects, requirements map[key]requirement, now time.
 }
 
 func decodeBootstrapKey(data []byte) []byte {
-	key, err := base64.StdEncoding.Strict().DecodeString(string(data))
+	key, err := base64.StdEncoding.DecodeString(string(data))
 	if err != nil || len(key) != 32 {
 		return nil
 	}
