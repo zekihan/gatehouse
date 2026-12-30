@@ -234,6 +234,7 @@ func (c *compiler) bindTLS(
 		return outcome{unresolved: "InvalidTLS"}
 	}
 	host.Passthrough = backend.backend
+	host.PassthroughDialTimeout = backend.dial
 	c.putHost(a.status.port, a.host, host)
 	return outcome{}
 }

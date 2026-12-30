@@ -266,7 +266,7 @@ func (s *compiled) compileHost(
 			h.passthrough = newBackend(
 				cfg,
 				input.Passthrough,
-				snapshot.Deadlines{},
+				snapshot.Deadlines{Dial: input.PassthroughDialTimeout},
 				true,
 				snapshot.AffinityKeys{},
 			)

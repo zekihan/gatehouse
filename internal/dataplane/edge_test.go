@@ -221,6 +221,33 @@ func TestTLSPassthroughAndRevocation(t *testing.T) {
 	}
 }
 
+func TestPassthroughDialTimeout(t *testing.T) {
+	t.Parallel()
+	const port = 8443
+	p := New(Options{})
+	for _, timeout := range []time.Duration{0, 2 * time.Second, 25 * time.Second} {
+		host := snapshot.Host{
+			Passthrough: &snapshot.Backend{
+				Service:   "ns/tcp",
+				Port:      443,
+				Endpoints: []string{"192.0.2.1:443"},
+			},
+			PassthroughDialTimeout: timeout,
+		}
+		if err := p.Update(testSnapshot(port, config.Port{Identity: "direct"}, host)); err != nil {
+			t.Fatal(err)
+		}
+		want := timeout
+		if want == 0 {
+			want = defaultDeadline
+		}
+		b := p.state.Load().host(port, fixtureHost).passthrough
+		if b == nil || b.time.Dial != want || b.time.TLS != defaultDeadline {
+			t.Errorf("passthrough must apply %v to the dial phase only", want)
+		}
+	}
+}
+
 func TestPassthroughLosesAllEndpoints(t *testing.T) {
 	t.Parallel()
 	const port = 8443

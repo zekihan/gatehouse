@@ -27,10 +27,11 @@ type AffinityKeys struct {
 // Host is keyed by the exact registry hostname. A missing certificate or
 // passthrough backend makes the host unavailable for TLS.
 type Host struct {
-	Certificate *KeyPair `json:"certificate,omitempty"`
-	ClientCA    []byte   `json:"clientCA,omitempty"`
-	Passthrough *Backend `json:"passthrough,omitempty"`
-	Routes      []Route  `json:"routes,omitempty"`
+	Certificate            *KeyPair      `json:"certificate,omitempty"`
+	ClientCA               []byte        `json:"clientCA,omitempty"`
+	Passthrough            *Backend      `json:"passthrough,omitempty"`
+	PassthroughDialTimeout time.Duration `json:"passthroughDialTimeout,omitempty"`
+	Routes                 []Route       `json:"routes,omitempty"`
 }
 
 type KeyPair struct {

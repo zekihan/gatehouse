@@ -21,6 +21,54 @@ import (
 
 const backendNamespace = "tenant"
 
+func TestTLSRouteDialTimeout(t *testing.T) {
+	t.Parallel()
+	const host = "stream.test"
+	const port = 8443
+	cfg := &config.Config{
+		ClusterNetworks: config.ClusterNetworks{Pods: []string{"10.42.0.0/16"}},
+		Hosts: map[string]config.Host{
+			host: {Namespace: backendNamespace, Protection: "public"},
+		},
+	}
+	svc := backendService(map[string]string{"app": "service"}, "10.43.0.15")
+	slice := backendSlice(svc, "ready", discovery.AddressTypeIPv4, 80, true, "10.42.1.15")
+	ref := gateway.BackendObjectReference{Name: "app", Port: new(gateway.PortNumber(80))}
+	rules := []gateway.TLSRouteRule{
+		{BackendRefs: []gateway.BackendRef{{BackendObjectReference: ref}}},
+	}
+	for _, timeout := range []time.Duration{2 * time.Second, 25 * time.Second} {
+		settings := &policy.BackendPolicy{
+			APIVersion: policy.Group + "/v1alpha1",
+			Kind:       "BackendPolicy",
+			Name:       "dial",
+			Namespace:  backendNamespace,
+			Spec: policy.BackendPolicySpec{
+				TargetRefs: []policy.TargetRef{
+					{Kind: "Service", Name: svc.Name, SectionName: "http"},
+				},
+				DialTimeout: timeout.String(),
+				ProxyV2:     true,
+			},
+		}
+		c := backendCompiler(cfg, backendObjects(t, svc, slice, settings))
+		c.data.Ports = make(map[uint16]map[string]snapshot.Host)
+		out := c.bindTLS(key{tlsRoutes, backendNamespace, "stream"},
+			attachment{host: host, status: &listenerStatus{port: port}},
+			rules, gateway.ParentReference{Name: "gatehouse"})
+		got := c.data.Ports[port][host]
+		if !out.valid() || got.Passthrough == nil || !got.Passthrough.ProxyV2 ||
+			got.PassthroughDialTimeout != timeout {
+			t.Errorf(
+				"TLSRoute outcome %+v, dial timeout %v, want %v",
+				out,
+				got.PassthroughDialTimeout,
+				timeout,
+			)
+		}
+	}
+}
+
 func TestDeviceExceptionCutoff(t *testing.T) {
 	t.Parallel()
 	plan := &snapshot.Backend{Service: "ns/device", Port: 8006, TLSRequired: true}
