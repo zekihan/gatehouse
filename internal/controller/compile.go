@@ -11,6 +11,7 @@ import (
 
 	"github.com/zekihan/gatehouse/internal/config"
 	"github.com/zekihan/gatehouse/internal/dependencytls"
+	"github.com/zekihan/gatehouse/internal/oidclogin"
 	"github.com/zekihan/gatehouse/internal/snapshot"
 )
 
@@ -165,11 +166,7 @@ func (c *compiler) bootstrapInputs() {
 func oidcSecrets(classes map[string]config.AuthClass, values map[string][]byte) map[string]string {
 	out := make(map[string]string)
 	for class := range classes {
-		for _, name := range []string{
-			"oidc-" + class + "-client-secret",
-			"cookie-" + class + "-current",
-			"cookie-" + class + "-previous",
-		} {
+		for _, name := range oidclogin.CredentialNames(class) {
 			if value, found := values[name]; found {
 				out[name] = string(value)
 			}

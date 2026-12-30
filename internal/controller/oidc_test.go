@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"bytes"
 	"encoding/base64"
 	"maps"
 	"testing"
@@ -10,6 +11,54 @@ import (
 
 	"github.com/zekihan/gatehouse/internal/config"
 )
+
+func TestBootstrapRequiresConfiguredOIDCClasses(t *testing.T) {
+	t.Parallel()
+	operator := key{configMaps, "gatehouse", "operator"}
+	id := key{secrets, operator.namespace, bootstrapSecret}
+	encoded := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{5}, 32))
+	values := map[string]string{
+		"crowdsec-lapi-key": "test-bouncer",
+		"gossip-current":    encoded, "gossip-previous": encoded,
+		affinityCurrent: encoded, affinityPrevious: encoded,
+	}
+	cfg := &config.Config{}
+	ready := func() bool {
+		required, _ := requiredWatches(operator, cfg)
+		return bootstrapReady(objectsWithSecret(id, values), required, time.Now())
+	}
+	if !ready() {
+		t.Error("no OIDC classes should require no OIDC credentials")
+	}
+	cfg.AuthClasses = map[string]config.AuthClass{"admin": {}, "team": {}}
+	for name := range cfg.AuthClasses {
+		values["oidc-"+name+"-client-secret"] = "test-client"
+		values["cookie-"+name+"-current"] = encoded
+		values["cookie-"+name+"-previous"] = encoded
+	}
+	if !ready() {
+		t.Error("complete credentials for configured classes must be sufficient")
+	}
+	values["oidc-user-client-secret"] = "unused"
+	values["cookie-user-current"], values["cookie-user-previous"] = encoded, encoded
+	for _, field := range []string{"oidc-team-client-secret", "cookie-team-current", "cookie-team-previous"} {
+		saved := values[field]
+		delete(values, field)
+		if ready() {
+			t.Errorf("ready without %s", field)
+		}
+		values[field] = saved
+	}
+	values["cookie-team-current"] = base64.StdEncoding.EncodeToString([]byte("short"))
+	if ready() {
+		t.Error("ready with a malformed class cookie key")
+	}
+	values["cookie-team-current"] = encoded
+	values["cookie-user-previous"] = "invalid"
+	if !ready() {
+		t.Error("unused credentials should not block readiness")
+	}
+}
 
 func TestOIDCSnapshotCredentials(t *testing.T) {
 	t.Parallel()
