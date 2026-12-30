@@ -220,6 +220,7 @@ func (s *compiled) compileHosts(input *snapshot.Snapshot, old *compiled) {
 			compiled.snapshotDigest = s.digest
 			previous := old.host(number, name)
 			if previous != nil && previous.fence.key == compiled.fence.key &&
+				(previous.passthrough == nil) == (compiled.passthrough == nil) &&
 				!compiled.fence.revoked {
 				compiled.fence = previous.fence
 			}

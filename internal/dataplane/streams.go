@@ -98,6 +98,7 @@ func newFence(
 // and rollouts. Open requests keep their established upstream connection.
 // The service, port, trust and operator network inputs stay in the key.
 func withoutEndpoints(host snapshot.Host) snapshot.Host {
+	host.Passthrough = backendWithoutEndpoints(host.Passthrough)
 	host.Routes = slices.Clone(host.Routes)
 	for i := range host.Routes {
 		route := &host.Routes[i]
