@@ -3,6 +3,7 @@ package controller
 import (
 	"slices"
 	"testing"
+	"time"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -19,6 +20,23 @@ import (
 )
 
 const backendNamespace = "tenant"
+
+func TestDeviceExceptionCutoff(t *testing.T) {
+	t.Parallel()
+	plan := &snapshot.Backend{Service: "ns/device", Port: 8006, TLSRequired: true}
+	cfg := &config.Config{DeviceTrust: config.DeviceTrust{Exceptions: []config.DeviceException{
+		{Service: plan.Service, Port: plan.Port, Expires: "2099-01-01T12:10:11.5+03:00"},
+	}}}
+	expiry := time.Date(2099, time.January, 1, 9, 10, 11, 500_000_000, time.UTC)
+	c := compiler{cfg: cfg, now: expiry.Add(-time.Nanosecond)}
+	if !c.deviceException(plan) {
+		t.Fatal("exception should be valid before expiry")
+	}
+	c.now = expiry
+	if c.deviceException(plan) {
+		t.Fatal("exception still valid at expiry")
+	}
+}
 
 func TestBackendPolicyRejectsReservedStickyCookie(t *testing.T) {
 	t.Parallel()

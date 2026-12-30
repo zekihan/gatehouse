@@ -56,6 +56,12 @@ func (c *Config) validate() error {
 		port    uint16
 	}]bool)
 	for i, exception := range c.DeviceTrust.Exceptions {
+		if _, err := exception.Expiry(); err != nil {
+			problems = append(
+				problems,
+				fmt.Errorf("/deviceTrust/exceptions/%d/expires: expected an RFC 3339 timestamp", i),
+			)
+		}
 		key := struct {
 			service string
 			port    uint16
@@ -76,6 +82,10 @@ func (c *Config) validate() error {
 		)
 	}
 	return errors.Join(problems...)
+}
+
+func (e DeviceException) Expiry() (time.Time, error) {
+	return time.Parse(time.RFC3339, e.Expires)
 }
 
 // EdgeCredential applies the same normalization to readiness and listener authentication.

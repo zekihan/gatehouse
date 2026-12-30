@@ -18,6 +18,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"testing"
@@ -537,6 +538,38 @@ func TestBackendAddressesNeedOperatorNetworks(t *testing.T) {
 	}
 }
 
+func TestDeviceExceptionExpiry(t *testing.T) {
+	t.Parallel()
+	example, err := os.ReadFile("../../examples/operator.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parse := func(expires string) (*config.Config, error) {
+		field := fmt.Sprintf("exceptions: [{service: ns/device, port: 8006, expires: %q}]", expires)
+		return config.Parse(bytes.Replace(example, []byte("exceptions: []"), []byte(field), 1))
+	}
+	if _, err := parse("2099-01-01"); err == nil {
+		t.Fatal("a date without a time must not be accepted")
+	}
+	plan := &snapshot.Backend{
+		Service:     "ns/device",
+		Port:        8006,
+		TLSRequired: true,
+		Endpoints:   []string{"192.168.2.50:8006"},
+	}
+	want := time.Date(2099, time.January, 1, 9, 10, 11, 500_000_000, time.UTC)
+	for _, expiry := range []string{"2099-01-01T09:10:11.5Z", "2099-01-01T12:10:11.5+03:00"} {
+		cfg, err := parse(expiry)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b := newBackend(cfg, plan, snapshot.Deadlines{}, false, snapshot.AffinityKeys{})
+		if !b.available() || !b.expires.Equal(want) {
+			t.Errorf("backend did not preserve the configured expiry %q", expiry)
+		}
+	}
+}
+
 func TestBackendSelectionAndTrust(t *testing.T) {
 	tlsPolicy := &snapshot.BackendTLS{ServerName: "webhook.test", CAPEM: []byte("broken")}
 	pair, _ := makeCertificate(t)
@@ -550,9 +583,11 @@ func TestBackendSelectionAndTrust(t *testing.T) {
 		{name: "verified", tls: good, want: true},
 		{name: "missing"},
 		{name: "broken CA", tls: tlsPolicy},
-		{name: "exception", exception: "2099-01-01", want: true},
-		{name: "expired", exception: "2000-01-01"},
-		{name: "conflict", tls: good, exception: "2099-01-01"},
+		{name: "exception", exception: "2099-01-01T00:00:00Z", want: true},
+		{name: "expired", exception: "2000-01-01T00:00:00Z"},
+		{name: "zero", exception: "0001-01-01T00:00:00Z"},
+		{name: "date only", exception: "2099-01-01"},
+		{name: "conflict", tls: good, exception: "2099-01-01T00:00:00Z"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := &config.Config{

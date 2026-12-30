@@ -182,8 +182,8 @@ func (b *backend) initTLS(trust config.DeviceTrust, input *snapshot.Backend) boo
 	}
 	b.tls = &tls.Config{MinVersion: tls.VersionTLS12}
 	if exception != nil {
-		expires, err := time.Parse(time.DateOnly, exception.Expires)
-		if err != nil {
+		expires, err := exception.Expiry()
+		if err != nil || !time.Now().Before(expires) {
 			return false
 		}
 		b.expires = expires

@@ -291,7 +291,7 @@ func (c *compiler) resolveBackendCA(
 
 func (c *compiler) deviceException(plan *snapshot.Backend) bool {
 	for _, exception := range c.cfg.DeviceTrust.Exceptions {
-		expires, err := time.Parse(time.RFC3339, exception.Expires)
+		expires, err := exception.Expiry()
 		if exception.Service == plan.Service && exception.Port == plan.Port && err == nil &&
 			expires.After(c.now) {
 			return true
