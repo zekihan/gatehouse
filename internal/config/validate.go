@@ -78,6 +78,12 @@ func (c *Config) validate() error {
 	return errors.Join(problems...)
 }
 
+// EdgeCredential applies the same normalization to readiness and listener authentication.
+func EdgeCredential(value string) (string, bool) {
+	value = strings.TrimSpace(value)
+	return value, len(value) >= 16 && !strings.ContainsAny(value, "\r\n")
+}
+
 func (c ForwardAuthClass) ValidateEndpoint() error {
 	parsed, err := dependencytls.Endpoint(c.Address, c.AllowInsecureLoopback)
 	if err != nil {

@@ -13,6 +13,7 @@ import (
 
 type requirement struct {
 	required []string
+	edgeKeys []string
 	ca       bool
 	keyset   bool
 }
@@ -70,7 +71,7 @@ func requiredWatches(op key, cfg *config.Config) (map[key]requirement, map[key]b
 		if port.EdgeSecret != nil && len(port.EdgeSecret.Keys) != 0 {
 			id := key{secrets, op.namespace, port.EdgeSecret.Secret}
 			req := required[id]
-			req.required = append(req.required, port.EdgeSecret.Keys[0])
+			req.edgeKeys = append(req.edgeKeys, port.EdgeSecret.Keys[0])
 			required[id] = req
 		}
 	}
@@ -88,6 +89,11 @@ func bootstrapReady(objects Objects, requirements map[key]requirement, now time.
 		}
 		for _, field := range req.required {
 			if len(data[field]) == 0 || req.keyset && !validBootstrapKey(field, data[field]) {
+				return false
+			}
+		}
+		for _, field := range req.edgeKeys {
+			if _, valid := config.EdgeCredential(string(data[field])); !valid {
 				return false
 			}
 		}

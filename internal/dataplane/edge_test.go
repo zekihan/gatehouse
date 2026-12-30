@@ -18,6 +18,27 @@ import (
 	"github.com/zekihan/gatehouse/internal/snapshot"
 )
 
+func TestCloudflareListenerKeySelection(t *testing.T) {
+	t.Parallel()
+	const current = "disposable-current"
+	const other = "disposable-other"
+	port, err := newPort(config.Port{
+		Identity: "cloudflare", TrustedCIDRs: []string{"192.0.2.0/24"},
+		EdgeSecret: &config.EdgeSecret{
+			Header: "X-Edge-Test", Secret: "edge", Keys: []string{"current", "previous"},
+		},
+	}, map[string]map[string]string{"edge": {
+		"current": current + "\n", "previous": "too-short", "other": other,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !port.validSecret([]string{current}) || port.validSecret([]string{other}) ||
+		port.validSecret([]string{"too-short"}) {
+		t.Fatal("listener must accept only its usable, selected credentials")
+	}
+}
+
 func TestCloudflareIdentity(t *testing.T) {
 	p, err := newPort(config.Port{
 		Identity: "cloudflare", TrustedCIDRs: []string{"192.0.2.0/24", "2001:db8:100::/64"},

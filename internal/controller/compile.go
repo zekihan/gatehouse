@@ -150,7 +150,9 @@ func (c *compiler) bootstrapInputs() {
 		obj := c.objects.get(id.resource, id.namespace, id.name)
 		c.useNamed(id)
 		if values, ok := secretValues(obj); ok {
-			c.data.EdgeSecrets[id.name] = make(map[string]string, len(port.EdgeSecret.Keys))
+			if c.data.EdgeSecrets[id.name] == nil {
+				c.data.EdgeSecrets[id.name] = make(map[string]string, len(port.EdgeSecret.Keys))
+			}
 			for _, name := range port.EdgeSecret.Keys {
 				if value := values[name]; len(value) != 0 {
 					c.data.EdgeSecrets[id.name][name] = string(value)
