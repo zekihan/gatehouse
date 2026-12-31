@@ -125,8 +125,8 @@ github.com/yuin/gopher-lua v1.1.2 h1:yF/FjE3hD65tBbt0VXLE13HWS9h34fdzJmrWRXwobGA
 github.com/yuin/gopher-lua v1.1.2/go.mod h1:7aRmXIWl37SqRf0koeyylBEzJ+aPt8A+mmkQ4f1ntR8=
 github.com/zekihan/traefik-mtls-authz v0.2.2 h1:/Zq1LVb+sYRzhwBJuh/C9zXnkWeRaDVZM+aVjTh6S8o=
 github.com/zekihan/traefik-mtls-authz v0.2.2/go.mod h1:A6bZ/RYlOwc4c1BWe8leoHWg8t1dBkamBxaqffOWw+0=
-github.com/zekihan/traefik-real-ip v0.5.0 h1:JxGR7+UJbMEGUHxwXlakJO4zBXn+/VeIDlib/FNU7XU=
-github.com/zekihan/traefik-real-ip v0.5.0/go.mod h1:da+Ynv1kTA22gNcZeWlmkGjXby/STLZnhm3vEtRw4as=
+github.com/zekihan/traefik-real-ip v0.5.1 h1:YZvuqNugWkcPxVz1nPqpM5wzoFibpYXO15LXKdB4vkU=
+github.com/zekihan/traefik-real-ip v0.5.1/go.mod h1:t34qdO71AvN1I0IFvsUdMi1ZDuN6+ZQST1OFqOaO5DM=
 go.uber.org/goleak v1.3.0 h1:2K3zAYmnTNqV73imy9J1T3WC+gmCePx2hEGkimedGto=
 go.uber.org/goleak v1.3.0/go.mod h1:CoHD4mav9JJNrW/WLlf7HGZPjdw8EucARQHekz1X6bE=
 go.uber.org/multierr v1.11.0 h1:blXXJkSxSSfBVBlC76pxqeO+LN3aDfLQo+309xJstO0=
