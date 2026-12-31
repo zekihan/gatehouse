@@ -405,7 +405,7 @@ func (c *compiler) appendEndpoints(
 	family string,
 ) []string {
 	for _, endpoint := range endpoints {
-		if !value(endpoint.Conditions.Ready, false) ||
+		if !value(endpoint.Conditions.Ready, true) ||
 			value(endpoint.Conditions.Terminating, false) {
 			continue
 		}

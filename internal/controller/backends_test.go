@@ -58,6 +58,28 @@ func TestEndpointSliceOutsideOperatorNetworks(t *testing.T) {
 	}
 }
 
+func TestEndpointSliceReadinessDefaults(t *testing.T) {
+	t.Parallel()
+	cfg := &config.Config{ClusterNetworks: config.ClusterNetworks{Pods: []string{"192.0.2.0/24"}}}
+	svc := backendService(nil, "198.51.100.1")
+	slice := backendSlice(svc, "manual", discovery.AddressTypeIPv4, 80, false,
+		"192.0.2.1", "192.0.2.2", "192.0.2.3", "192.0.2.4", "192.0.2.5", "203.0.113.1")
+	slice.Endpoints[0].Conditions.Ready = nil
+	slice.Endpoints[1].Conditions.Ready = new(false)
+	slice.Endpoints[2].Conditions = discovery.EndpointConditions{Terminating: new(true)}
+	slice.Endpoints[3].Conditions.Terminating = new(true)
+	slice.Endpoints[5].Conditions.Ready = nil
+
+	plan := resolveBackend(t, cfg, backendObjects(t, svc, slice), 80)
+	if plan.failure != "" || plan.backend == nil {
+		t.Fatalf("backend resolution failed: %q", plan.failure)
+	}
+	want := []string{"192.0.2.1:80", "192.0.2.5:80"}
+	if !slices.Equal(plan.backend.Endpoints, want) {
+		t.Fatalf("eligible endpoints = %v, want %v", plan.backend.Endpoints, want)
+	}
+}
+
 func TestBackendAddressesIgnoreTenantProvenance(t *testing.T) {
 	t.Parallel()
 	cfg := &config.Config{
