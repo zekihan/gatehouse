@@ -34,6 +34,8 @@ func referenceFor(id key, section string) gateway.ParentReference {
 func sameRef(a, b gateway.ParentReference) bool { return reflect.DeepEqual(a, b) }
 
 func (c *Controller) publishBootstrapStatus(objects Objects, rejected bool) {
+	report := &published{configRejected: rejected}
+	defer c.startup.Store(report)
 	id := key{gateways, c.options.Namespace, c.options.Gateway}
 	obj := objects.get(id.resource, id.namespace, id.name)
 	gw, ok := decode[gateway.Gateway](obj)
@@ -56,9 +58,7 @@ func (c *Controller) publishBootstrapStatus(objects Objects, rejected bool) {
 			protocol: listener.Protocol,
 		})
 	}
-	c.startup.Store(
-		&published{statuses: map[key]*objectStatus{id: status}, configRejected: rejected},
-	)
+	report.statuses = map[key]*objectStatus{id: status}
 }
 
 func (c *Controller) publishStatus(

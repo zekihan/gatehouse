@@ -9,7 +9,7 @@ import (
 
 func (p *Plane) State() observability.State {
 	out := observability.State{
-		Ready: p.serving.Load() && p.Ready(), Listeners: []observability.ListenerState{},
+		Ready: p.Ready(), Listeners: []observability.ListenerState{},
 	}
 	if current := p.state.Load(); current != nil {
 		out.SnapshotDigest = current.digest

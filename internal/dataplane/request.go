@@ -358,14 +358,15 @@ func rewriteTarget(route *route, path string, delegation *config.Delegation) str
 		return "/"
 	case delegation != nil && delegation.Rewrite != "":
 		return delegation.Rewrite
-	case delegation == nil && rewrite != nil && rewrite.Path != "":
-		next := rewrite.Path
-		if rewrite.Prefix {
-			if suffix := strings.TrimPrefix(path, route.rule.Path); suffix != "" {
-				next = strings.TrimRight(next, "/") + "/" + strings.TrimLeft(suffix, "/")
-			}
+	case delegation == nil && rewrite != nil:
+		if !rewrite.Prefix {
+			return rewrite.Path
 		}
-		return next
+		suffix := strings.TrimPrefix(path, route.rule.Path)
+		if suffix == "" && rewrite.Path != "" {
+			return rewrite.Path
+		}
+		return strings.TrimRight(rewrite.Path, "/") + "/" + strings.TrimLeft(suffix, "/")
 	default:
 		return ""
 	}

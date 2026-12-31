@@ -9,10 +9,26 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	gateway "sigs.k8s.io/gateway-api/apis/v1"
 
 	"github.com/zekihan/gatehouse/internal/config"
 	"github.com/zekihan/gatehouse/internal/snapshot"
 )
+
+func TestEmptyPrefixRewrite(t *testing.T) {
+	t.Parallel()
+	modifier := &gateway.HTTPPathModifier{Type: gateway.PrefixMatchHTTPPathModifier}
+	rewrite := &gateway.HTTPURLRewriteFilter{Path: modifier}
+	var route snapshot.Route
+	if applyRewrite(&route, rewrite) {
+		t.Fatal("missing replacement must not strip the request prefix")
+	}
+	modifier.ReplacePrefixMatch = new("")
+	if !applyRewrite(&route, rewrite) || route.Rewrite == nil || !route.Rewrite.Prefix ||
+		route.Rewrite.Path != "" {
+		t.Fatal("explicit empty replacement must strip the request prefix")
+	}
+}
 
 func TestDuplicateTargetRefsDoNotChangeConflictDetection(t *testing.T) {
 	t.Parallel()

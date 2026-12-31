@@ -18,6 +18,27 @@ import (
 	"github.com/zekihan/gatehouse/internal/snapshot"
 )
 
+func TestCloudflareListenerKeySelection(t *testing.T) {
+	t.Parallel()
+	const current = "disposable-current"
+	const other = "disposable-other"
+	port, err := newPort(config.Port{
+		Identity: "cloudflare", TrustedCIDRs: []string{"192.0.2.0/24"},
+		EdgeSecret: &config.EdgeSecret{
+			Header: "X-Edge-Test", Secret: "edge", Keys: []string{"current", "previous"},
+		},
+	}, map[string]map[string]string{"edge": {
+		"current": current + "\n", "previous": "too-short", "other": other,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !port.validSecret([]string{current}) || port.validSecret([]string{other}) ||
+		port.validSecret([]string{"too-short"}) {
+		t.Fatal("listener must accept only its usable, selected credentials")
+	}
+}
+
 func TestCloudflareIdentity(t *testing.T) {
 	p, err := newPort(config.Port{
 		Identity: "cloudflare", TrustedCIDRs: []string{"192.0.2.0/24", "2001:db8:100::/64"},
@@ -128,6 +149,7 @@ func TestStripFramingHeaderAliases(t *testing.T) {
 
 func TestTLSPassthroughAndRevocation(t *testing.T) {
 	up, upPort := newListener(t)
+	second, _ := newListener(t)
 	edge, port := newListener(t)
 	pair, roots := makeCertificate(t)
 	cert, err := tls.X509KeyPair(pair.CertPEM, pair.KeyPEM)
@@ -138,13 +160,17 @@ func TestTLSPassthroughAndRevocation(t *testing.T) {
 	peers := make(chan netip.AddrPort, 1)
 	go echoTLS(t, up, cert, peers)
 	p := New(Options{})
-	input := testSnapshot(
-		port,
-		config.Port{Identity: "proxyProtocol", TrustedCIDRs: []string{"127.0.0.0/8"}},
-		snapshot.Host{Passthrough: &snapshot.Backend{
-			Service: "ns/tcp", Port: upPort, Endpoints: []string{up.Addr().String()}, ProxyV2: true,
-		}},
-	)
+	listener := config.Port{Identity: "proxyProtocol", TrustedCIDRs: []string{"127.0.0.0/8"}}
+	endpoints := []string{up.Addr().String(), second.Addr().String()}
+	allowed := listedBackends(snapshot.Host{Passthrough: &snapshot.Backend{Endpoints: endpoints}})
+	plan := func(count int) *snapshot.Snapshot {
+		s := testSnapshot(port, listener, snapshot.Host{Passthrough: &snapshot.Backend{
+			Service: "ns/tcp", Port: upPort, Endpoints: endpoints[:count], ProxyV2: true,
+		}})
+		s.Config.LANBackends = allowed
+		return s
+	}
+	input := plan(1)
 	if err := p.Update(input); err != nil {
 		t.Fatal(err)
 	}
@@ -164,18 +190,84 @@ func TestTLSPassthroughAndRevocation(t *testing.T) {
 	if got := <-peers; got != ip {
 		t.Fatalf("passthrough source %v, want %v", got, ip)
 	}
-	if _, err := io.WriteString(client, "echo\n"); err != nil {
+	reader := bufio.NewReader(client)
+	exchange := func(message string) {
+		t.Helper()
+		if _, err := io.WriteString(client, message); err != nil {
+			t.Fatal(err)
+		}
+		if text, err := reader.ReadString('\n'); err != nil || text != message {
+			t.Fatalf("passthrough read %q: %v", text, err)
+		}
+	}
+	exchange("before\n")
+	if err := p.Update(plan(2)); err != nil {
 		t.Fatal(err)
 	}
-	if text, err := bufio.NewReader(client).ReadString('\n'); err != nil || text != "echo\n" {
-		t.Fatalf("passthrough read %q: %v", text, err)
+	exchange("after scale-up\n")
+	if got := p.state.Load().
+		host(port, fixtureHost).
+		passthrough; got == nil ||
+		len(got.targets) != 2 {
+		t.Fatal("new connections must see both endpoints")
 	}
-	revoked := testSnapshot(port, input.Config.Ports[port], snapshot.Host{})
+	revoked := testSnapshot(port, listener, snapshot.Host{})
+	revoked.Config.LANBackends = allowed
 	if err := p.Update(revoked); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := client.Read(make([]byte, 1)); !errors.Is(err, io.EOF) {
 		t.Fatalf("revoked stream did not close: %v", err)
+	}
+}
+
+func TestPassthroughDialTimeout(t *testing.T) {
+	t.Parallel()
+	const port = 8443
+	p := New(Options{})
+	for _, timeout := range []time.Duration{0, 2 * time.Second, 25 * time.Second} {
+		host := snapshot.Host{
+			Passthrough: &snapshot.Backend{
+				Service:   "ns/tcp",
+				Port:      443,
+				Endpoints: []string{"192.0.2.1:443"},
+			},
+			PassthroughDialTimeout: timeout,
+		}
+		if err := p.Update(testSnapshot(port, config.Port{Identity: "direct"}, host)); err != nil {
+			t.Fatal(err)
+		}
+		want := timeout
+		if want == 0 {
+			want = defaultDeadline
+		}
+		b := p.state.Load().host(port, fixtureHost).passthrough
+		if b == nil || b.time.Dial != want || b.time.TLS != defaultDeadline {
+			t.Errorf("passthrough must apply %v to the dial phase only", want)
+		}
+	}
+}
+
+func TestPassthroughLosesAllEndpoints(t *testing.T) {
+	t.Parallel()
+	const port = 8443
+	backend := &snapshot.Backend{Service: "ns/tcp", Port: 443, Endpoints: []string{"192.0.2.1:443"}}
+	snap := testSnapshot(port, config.Port{Identity: "direct"}, snapshot.Host{Passthrough: backend})
+	p := New(Options{})
+	if err := p.Update(snap); err != nil {
+		t.Fatal(err)
+	}
+	stream, done := p.state.Load().host(port, fixtureHost).fence.track(t.Context(), time.Time{})
+	defer done()
+	empty := testSnapshot(port, snap.Config.Ports[port], snapshot.Host{
+		Passthrough: &snapshot.Backend{Service: backend.Service, Port: backend.Port},
+	})
+	empty.Config.LANBackends = snap.Config.LANBackends
+	if err := p.Update(empty); err != nil {
+		t.Fatal(err)
+	}
+	if stream.Err() == nil {
+		t.Fatal("passthrough must stop when the backend becomes unavailable")
 	}
 }
 
@@ -197,16 +289,7 @@ func echoTLS(t *testing.T, up net.Listener, cert tls.Certificate, peers chan<- n
 		raw,
 		&tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12},
 	)
-	text, err := bufio.NewReader(server).ReadString('\n')
-	if err != nil {
-		t.Error(err)
-		return
-	}
-	if _, err := io.WriteString(server, text); err != nil {
-		t.Error(err)
-		return
-	}
-	_, _ = io.Copy(io.Discard, server)
+	_, _ = io.Copy(server, server)
 }
 
 func TestBackendDialRetryAndResponseDeadline(t *testing.T) {

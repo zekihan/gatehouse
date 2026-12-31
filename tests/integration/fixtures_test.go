@@ -19,8 +19,20 @@ const (
 	megabyte    = 1 << 20
 )
 
-func appFixture() *httptest.Server {
+func appFixture(resume <-chan struct{}) *httptest.Server {
 	router := http.NewServeMux()
+	router.HandleFunc("GET /drain", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "first\n")
+		if err := http.NewResponseController(w).Flush(); err != nil {
+			return
+		}
+		select {
+		case <-resume:
+			_, _ = io.WriteString(w, "last\n")
+		case <-r.Context().Done():
+		}
+	})
 	page := bytes.Repeat([]byte("<p>bench!</p>   "), pageBytes/16)
 	router.HandleFunc("GET /page", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html")

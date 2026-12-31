@@ -23,6 +23,11 @@ type cookieKeys struct {
 	previous cipher.AEAD
 }
 
+// ValidCookieKey reports whether the class can use a configured cookie key.
+func ValidCookieKey(value string) bool {
+	return decodeKey(value) != nil
+}
+
 func decodeKey(value string) cipher.AEAD {
 	key, err := base64.StdEncoding.Strict().DecodeString(value)
 	if err != nil || len(key) != 32 {
