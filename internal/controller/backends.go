@@ -123,7 +123,7 @@ func (c *compiler) backendRef(
 	for _, port := range service.Spec.Ports {
 		if port.Port == *ref.Port &&
 			(port.Protocol == corev1.ProtocolTCP || port.Protocol == "") {
-			return c.servicePort(service, port, gatewayRef, protected)
+			return c.servicePort(service, port, source.resource, gatewayRef, protected)
 		}
 	}
 	return backendPlan{failure: "PortNotFound"}
@@ -132,6 +132,7 @@ func (c *compiler) backendRef(
 func (c *compiler) servicePort(
 	svc *corev1.Service,
 	port corev1.ServicePort,
+	routeKind resource,
 	ancestor gateway.ParentReference,
 	protected bool,
 ) backendPlan {
@@ -150,6 +151,9 @@ func (c *compiler) servicePort(
 		settings = matches[0].spec
 		var failure string
 		dial, failure = useBackendPolicy(plan, settings)
+		if failure == "" && plan.ProxyV2 && routeKind == httpRoutes {
+			failure = string(gateway.RouteReasonUnsupportedProtocol)
+		}
 		if failure != "" {
 			c.markPolicy(backendPolicies, matches[0].obj, ancestor, outcome{rejected: failure})
 			return backendPlan{failure: failure}

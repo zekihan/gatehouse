@@ -4,6 +4,7 @@ import (
 	"slices"
 	"testing"
 
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 
@@ -271,6 +272,77 @@ func TestClusterIPDependsOnEveryServiceSlice(t *testing.T) {
 	if _, ok := c.inputs[key{endpointSlices, backendNamespace, manual.Name}]; !ok {
 		t.Fatal("the unowned slice is not a snapshot input")
 	}
+}
+
+func TestProxyV2BackendPolicyByRouteKind(t *testing.T) {
+	t.Parallel()
+	cfg := &config.Config{ClusterNetworks: config.ClusterNetworks{Pods: []string{"192.0.2.0/24"}}}
+	svc := backendService(nil, "198.51.100.1")
+	port := backendSlice(svc, "web", discovery.AddressTypeIPv4, 80, true, "192.0.2.1")
+	other := backendSlice(svc, "other", discovery.AddressTypeIPv4, 8006, true, "192.0.2.2")
+	p := backendPortPolicy(policy.BackendPolicySpec{ProxyV2: true})
+	c := backendCompiler(cfg, backendObjects(t, svc, p, port, other))
+	ref := gateway.BackendObjectReference{Name: "app", Port: new(gateway.PortNumber(80))}
+	stream := referenceFor(c.gatewayID(), "stream")
+	plan := c.backendRef(key{tlsRoutes, backendNamespace, "stream"}, ref, stream, false)
+	if plan.failure != "" || plan.backend == nil || !plan.backend.ProxyV2 {
+		t.Fatalf("TLS passthrough lost PROXY v2: %q", plan.failure)
+	}
+
+	web := referenceFor(key{listenerSets, backendNamespace, "app"}, "web")
+	ctx := ruleContext{
+		id: key{httpRoutes, backendNamespace, "web"}, parent: web,
+		registry: config.Host{Namespace: backendNamespace, Protection: "public"},
+	}
+	var route snapshot.Route
+	state := c.resolveHTTPBackends(&route, ctx, []gateway.HTTPBackendRef{
+		{BackendObjectReference: ref, Weight: new(int32(2))},
+		{Name: "app", Port: new(gateway.PortNumber(8006))},
+	})
+	const reason = "UnsupportedProtocol"
+	if state.unresolved != reason || route.InvalidPolicy || len(route.Backends) != 2 ||
+		route.Backends[0].Weight != 2 || route.Backends[0].Backend != nil ||
+		route.Backends[1].Backend == nil {
+		t.Errorf("HTTP resolution = %+v, backends = %+v", state, route.Backends)
+	}
+	checkBackendPolicyStatus(t, c, web, reason)
+	checkBackendPolicyStatus(t, c, stream, "")
+}
+
+func backendPortPolicy(spec policy.BackendPolicySpec) *policy.BackendPolicy {
+	spec.TargetRefs = []policy.TargetRef{{Kind: "Service", Name: "app", SectionName: "http"}}
+	return &policy.BackendPolicy{
+		APIVersion: policy.Group + "/v1alpha1", Kind: "BackendPolicy",
+		Name: "app", Namespace: backendNamespace, Generation: 1, Spec: spec,
+	}
+}
+
+func checkBackendPolicyStatus(
+	t *testing.T,
+	c *compiler,
+	ref gateway.ParentReference,
+	failure string,
+) {
+	t.Helper()
+	s := c.statuses[key{backendPolicies, backendNamespace, "app"}]
+	if s == nil {
+		t.Fatal("missing BackendPolicy status")
+	}
+	for _, parent := range s.parents {
+		if sameRef(ref, parent.ref) {
+			conditions := mergeConditions(nil, s.generation, parent.outcome, true)
+			got := meta.FindStatusCondition(conditions, programmed)
+			want := metav1.ConditionTrue
+			if failure != "" {
+				want = metav1.ConditionFalse
+			}
+			if got == nil || got.Status != want || got.Reason != fallback(failure, programmed) {
+				t.Errorf("policy Programmed = %+v, want %s with failure %q", got, want, failure)
+			}
+			return
+		}
+	}
+	t.Errorf("missing BackendPolicy ancestor %v", ref)
 }
 
 func backendCompiler(cfg *config.Config, objects Objects) *compiler {
