@@ -309,6 +309,32 @@ func TestProxyV2BackendPolicyByRouteKind(t *testing.T) {
 	checkBackendPolicyStatus(t, c, stream, "")
 }
 
+func TestClusterIPPolicyTracksServiceAddressFamily(t *testing.T) {
+	t.Parallel()
+	cfg := &config.Config{ClusterNetworks: config.ClusterNetworks{
+		Services: []string{"198.51.100.0/24", "2001:db8::/64"},
+	}}
+	p := backendPortPolicy(policy.BackendPolicySpec{ClusterIP: true, AddressFamily: "IPv6"})
+	svc := backendService(nil, "198.51.100.1")
+	source := key{httpRoutes, backendNamespace, "app"}
+	ancestor := referenceFor(key{listenerSets, backendNamespace, "app"}, "web")
+	ref := gateway.BackendObjectReference{Name: "app", Port: new(gateway.PortNumber(80))}
+	c := backendCompiler(cfg, backendObjects(t, svc, p))
+	plan := c.backendRef(source, ref, ancestor, false)
+	if plan.backend != nil || plan.failure != "InvalidClusterIP" {
+		t.Fatalf("IPv4-only service: expected InvalidClusterIP, got %+v", plan)
+	}
+	checkBackendPolicyStatus(t, c, ancestor, "InvalidClusterIP")
+
+	svc.Spec.ClusterIPs = append(svc.Spec.ClusterIPs, "2001:db8::1")
+	c = backendCompiler(cfg, backendObjects(t, svc, p))
+	plan = c.backendRef(source, ref, ancestor, false)
+	if plan.failure != "" || plan.backend == nil || plan.backend.ClusterIP != "[2001:db8::1]:80" {
+		t.Fatalf("dual-stack service: expected IPv6 backend, got %+v", plan)
+	}
+	checkBackendPolicyStatus(t, c, ancestor, "")
+}
+
 func backendPortPolicy(spec policy.BackendPolicySpec) *policy.BackendPolicy {
 	spec.TargetRefs = []policy.TargetRef{{Kind: "Service", Name: "app", SectionName: "http"}}
 	return &policy.BackendPolicy{

@@ -143,7 +143,8 @@ func (c *compiler) servicePort(
 	}
 	var settings policy.BackendPolicySpec
 	var dial time.Duration
-	if matches := c.backend.service[id]; len(matches) != 0 {
+	matches := c.backend.service[id]
+	if len(matches) != 0 {
 		c.markBackendCandidates(matches, ancestor)
 		if protected && len(matches) > 1 {
 			return backendPlan{failure: conflicted}
@@ -166,7 +167,9 @@ func (c *compiler) servicePort(
 	if settings.ClusterIP {
 		plan.ClusterIP = c.clusterAddress(svc, port.Name, plan.Port, settings.AddressFamily)
 		if plan.ClusterIP == "" {
-			return backendPlan{failure: "InvalidClusterIP"}
+			const reason = "InvalidClusterIP"
+			c.markPolicy(backendPolicies, matches[0].obj, ancestor, outcome{unresolved: reason})
+			return backendPlan{failure: reason}
 		}
 	} else {
 		plan.Endpoints = c.endpoints(svc, port.Name, settings.AddressFamily)
