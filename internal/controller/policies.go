@@ -357,19 +357,22 @@ func (c *compiler) markPolicy(
 }
 
 func (c *compiler) recordPolicyStatuses() {
-	if c.statuses[c.gatewayID()] == nil {
-		return
-	}
+	gatewayActive := c.statuses[c.gatewayID()] != nil
 	for _, res := range []resource{routePolicies, backendPolicies, tlsPolicies} {
 		for _, obj := range c.objects.list(res, "") {
 			id := key{res, obj.GetNamespace(), obj.GetName()}
-			if c.statuses[id] == nil && c.namespaceRelevant(id.namespace) {
+			if c.statuses[id] != nil {
+				continue
+			}
+			if gatewayActive && c.namespaceRelevant(id.namespace) {
 				c.markPolicy(
 					res,
 					obj,
 					referenceFor(c.gatewayID(), ""),
 					outcome{rejected: "NoMatchingTarget"},
 				)
+			} else if hasOwnedParent(obj, "ancestors") {
+				c.statusOnly(res, obj)
 			}
 		}
 	}
