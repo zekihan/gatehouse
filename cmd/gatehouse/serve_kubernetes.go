@@ -5,11 +5,11 @@ import (
 	"errors"
 	"flag"
 	"io"
-	"maps"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -104,8 +104,8 @@ func runKubernetes(
 		return err
 	}
 	defer func() { _ = listener.Close() }()
-	go func() { failures <- server.Serve(listener) }()
-	go func() { failures <- rec.Run(ctx) }()
+	runtime.workers.Go(func() { failures <- server.Serve(listener) })
+	runtime.workers.Go(func() { failures <- rec.Run(ctx) })
 	select {
 	case <-ctx.Done():
 		err = nil
@@ -115,7 +115,9 @@ func runKubernetes(
 		}
 	}
 	cancel()
-	return errors.Join(err, server.Close())
+	err = errors.Join(err, server.Close())
+	runtime.workers.Wait()
+	return err
 }
 
 func kubernetesConfig(kubeconfig string) (*rest.Config, error) {
@@ -159,15 +161,13 @@ func managementServer(
 	return &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}, listener, nil
 }
 
-// edgeRuntime serializes socket changes. Same-topology installs swap only the
-// snapshot, so normal API changes leave the listening sockets open.
+// The controller serializes installs. One serving loop owns the sockets
+// throughout all successful and rejected operator revisions.
 type edgeRuntime struct {
-	plane      *dataplane.Plane
-	listening  chan struct{}
-	serving    atomic.Bool
-	topology   map[uint16]string
-	closeServe context.CancelFunc
-	stopped    chan error
+	workers   sync.WaitGroup
+	plane     *dataplane.Plane
+	listening chan struct{}
+	serving   atomic.Bool
 }
 
 //nolint:contextcheck // The data plane compiles snapshots without a request context.
@@ -177,44 +177,25 @@ func (e *edgeRuntime) install(
 	bind string,
 	failures chan<- error,
 ) error {
-	topology := make(map[uint16]string, len(snap.Config.Ports))
-	for port, cfg := range snap.Config.Ports {
-		topology[port] = cfg.Mode
-	}
-	if maps.Equal(e.topology, topology) {
-		return e.plane.Update(
-			snap,
-		)
-	}
-	if e.closeServe != nil {
-		e.serving.Store(false)
-		e.closeServe()
-		if err := <-e.stopped; err != nil {
-			return err
-		}
-	}
-	if err := e.plane.Update(
-		snap,
-	); err != nil {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	serving, stop := context.WithCancel(ctx)
+	if e.serving.Load() {
+		return e.plane.Update(snap)
+	}
 	stopped := make(chan error, 1)
-	e.closeServe, e.stopped = stop, stopped
-	go func() {
-		err := e.plane.Serve(serving, bind)
-		e.serving.Store(false)
+	e.workers.Go(func() {
+		err := e.plane.ServeSnapshot(ctx, bind, snap)
+		started := e.serving.Swap(false)
 		stopped <- err
-		if err != nil && serving.Err() == nil {
+		if started && err != nil && ctx.Err() == nil {
 			failures <- err
 		}
-	}()
+	})
 	select {
 	case <-e.listening:
-		e.topology = topology
 		return nil
 	case err := <-stopped:
-		stop()
 		return err
 	case <-ctx.Done():
 		return ctx.Err()

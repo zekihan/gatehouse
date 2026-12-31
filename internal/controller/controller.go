@@ -8,6 +8,7 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"net"
 	"net/http"
 	"sync/atomic"
 	"time"
@@ -241,13 +242,12 @@ func (c *Controller) operatorID() key {
 }
 
 type watchState struct {
-	watches            map[key]*informer
-	base               []key
-	changed            chan struct{}
-	operator           *config.Config
-	operatorGeneration string
-	lastSeen           string
-	rejected           bool
+	watches  map[key]*informer
+	base     []key
+	changed  chan struct{}
+	operator *config.Config
+	lastSeen string
+	rejected bool
 }
 
 func (c *Controller) startWatches(ctx context.Context) (*watchState, error) {
@@ -311,50 +311,96 @@ func (s *watchState) reconcile(ctx context.Context, c *Controller) error {
 			return nil
 		}
 	}
-	objects := informerObjects(s.watches)
-	s.loadOperator(c, objects)
-	if c.current.Load() == nil {
-		c.publishBootstrapStatus(objects, s.rejected)
-	}
-	if s.operator == nil {
-		return nil
-	}
-	required, named := requiredWatches(c.operatorID(), s.operator)
-	parent := key{gateways, c.options.Namespace, c.options.Gateway}
-	deps := compiler{objects: objects}
-	maps.Copy(named, deps.certificateWatches(parent, s.operator))
-	now := time.Now()
-	bootstrap := bootstrapReady(objects, required, now)
-	if c.current.Load() == nil && (s.rejected || !bootstrap) {
-		return s.updateNamed(ctx, c, named)
-	}
-	next, err := compile(objects, s.operator, c.operatorID(), c.options.Gateway, now)
+	named, err := s.reconcileObjects(ctx, c, informerObjects(s.watches), time.Now())
 	if err != nil {
 		return err
 	}
-	maps.Copy(named, next.caWatches)
-	if err := s.updateNamed(ctx, c, named); err != nil {
-		return err
-	}
-	if c.current.Load() == nil && !forwardAuthReady(next.snapshot) {
-		return nil
-	}
-	return s.publish(c, next, bootstrap)
+	return s.updateNamed(ctx, c, named)
 }
 
-func (s *watchState) publish(c *Controller, next result, bootstrap bool) error {
+func (s *watchState) reconcileObjects(
+	ctx context.Context,
+	c *Controller,
+	objects Objects,
+	now time.Time,
+) (map[key]bool, error) {
+	s.loadOperator(ctx, c, objects)
+	var wanted map[key]bool
+	if s.operator != nil {
+		var err error
+		wanted, err = c.applyOperator(objects, s.operator, s.lastSeen, false, now)
+		if err == nil {
+			if c.current.Load() == nil {
+				c.publishBootstrapStatus(objects, s.rejected)
+			}
+			return wanted, nil
+		}
+		op, ok := errors.AsType[*net.OpError](err)
+		if !ok || op.Op != "listen" {
+			return nil, err
+		}
+		s.reject(ctx, c, "Could not bind operator listener", slog.Any("address", op.Addr))
+	}
+
+	active := c.current.Load()
+	if active == nil {
+		c.publishBootstrapStatus(objects, true)
+		return wanted, nil
+	}
+	// Recompile the serving config against current objects so that revocations
+	// take effect while the rejected revision is waiting for a free port.
+	named, err := c.applyOperator(
+		objects,
+		active.snapshot.Config,
+		active.configGeneration,
+		true,
+		now,
+	)
+	if err != nil {
+		return nil, err
+	}
+	maps.Copy(named, wanted)
+	return named, nil
+}
+
+func (c *Controller) applyOperator(
+	objects Objects,
+	cfg *config.Config,
+	generation string,
+	rejected bool,
+	now time.Time,
+) (map[key]bool, error) {
+	required, named := requiredWatches(c.operatorID(), cfg)
+	parent := key{gateways, c.options.Namespace, c.options.Gateway}
+	deps := compiler{objects: objects}
+	maps.Copy(named, deps.certificateWatches(parent, cfg))
+	bootstrap := bootstrapReady(objects, required, now)
 	old := c.current.Load()
+	if old == nil && !bootstrap {
+		return named, nil
+	}
+	next, err := compile(objects, cfg, c.operatorID(), c.options.Gateway, now)
+	if err != nil {
+		return nil, err
+	}
+	maps.Copy(named, next.caWatches)
+	if old == nil && !forwardAuthReady(next.snapshot) {
+		return named, nil
+	}
 	if old == nil || old.snapshot.Digest != next.snapshot.Digest {
 		if err := c.options.Install(next.snapshot); err != nil {
-			return errors.New("data plane rejected the compiled snapshot")
+			if op, ok := errors.AsType[*net.OpError](err); ok && op.Op == "listen" {
+				return named, op
+			}
+			return nil, errors.New("data plane rejected the compiled snapshot")
 		}
 	}
-	c.current.Store(&published{next, s.operatorGeneration, s.rejected})
+	c.current.Store(&published{next, generation, rejected})
 	c.ready.Store(bootstrap)
-	return nil
+	return named, nil
 }
 
-func (s *watchState) loadOperator(c *Controller, objects Objects) {
+func (s *watchState) loadOperator(ctx context.Context, c *Controller, objects Objects) {
 	id := c.operatorID()
 	obj := objects.get(id.resource, id.namespace, id.name)
 	revision := "missing"
@@ -365,22 +411,33 @@ func (s *watchState) loadOperator(c *Controller, objects Objects) {
 		return
 	}
 	s.lastSeen = revision
+	s.operator = nil
+	s.rejected = false
 	cm, ok := decode[corev1.ConfigMap](obj)
 	if ok {
 		if cfg, err := config.Parse([]byte(cm.Data[c.options.ConfigKey])); err == nil {
 			s.operator = cfg
-			s.operatorGeneration = revision
-			s.rejected = false
 			return
 		}
 	}
+	s.reject(ctx, c, "Rejected operator configuration")
+}
+
+func (s *watchState) reject(
+	ctx context.Context,
+	c *Controller,
+	reason string,
+	details ...slog.Attr,
+) {
+	if s.rejected {
+		return
+	}
 	s.rejected = true
 	c.configErrors.Add(1)
-	c.logger.Warn(
-		"Rejected operator configuration",
-		slog.String("configMap", id.name),
-		slog.String("revision", revision),
-	)
+	c.logger.With(
+		slog.String("configMap", c.options.ConfigMap),
+		slog.String("revision", s.lastSeen),
+	).LogAttrs(ctx, slog.LevelWarn, reason, details...)
 }
 
 func (s *watchState) updateNamed(ctx context.Context, c *Controller, desired map[key]bool) error {

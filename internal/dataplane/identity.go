@@ -29,10 +29,7 @@ func newPort(cfg config.Port, secrets map[string]map[string]string) (*edgePort, 
 	if cfg.Identity == "cloudflare" && cfg.EdgeSecret != nil {
 		p.secret = cfg.EdgeSecret.Header
 		for _, key := range cfg.EdgeSecret.Keys {
-			if secret := strings.TrimSpace(
-				secrets[cfg.EdgeSecret.Secret][key],
-			); len(secret) >= 16 &&
-				!strings.ContainsAny(secret, "\r\n") {
+			if secret, ok := config.EdgeCredential(secrets[cfg.EdgeSecret.Secret][key]); ok {
 				p.hashes = append(p.hashes, sha256.Sum256([]byte(secret)))
 			}
 		}

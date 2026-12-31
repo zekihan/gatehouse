@@ -5,6 +5,7 @@ package integration
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"io"
@@ -61,19 +62,21 @@ func runBench(t *testing.T, binary string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	app, auth, lapi := appFixture(), authFixture(), lapiFixture()
+	resume := make(chan struct{})
+	app, auth, lapi := appFixture(resume), authFixture(), lapiFixture()
 	t.Cleanup(app.Close)
 	t.Cleanup(auth.Close)
 	t.Cleanup(lapi.Close)
 	logFile := filepath.Join(dir, "access.log")
 	ready := filepath.Join(dir, "ready")
 	metricsPort := loopbackPort(t)
+	tlsPort := loopbackPort(t)
 	env := append(os.Environ(),
 		"GATEHOUSE_BINARY="+binary,
 		"BENCH_DIR="+dir,
 		"BENCH_READY="+ready,
 		"BENCH_LOG="+logFile,
-		"BENCH_TLS_PORT="+loopbackPort(t),
+		"BENCH_TLS_PORT="+tlsPort,
 		"BENCH_METRICS_PORT="+metricsPort,
 		"BENCH_APP_URL="+app.URL,
 		"BENCH_AUTH_URL="+auth.URL,
@@ -109,6 +112,73 @@ func runBench(t *testing.T, binary string) {
 		t.Fatalf("wire checks: %v\n%s", err, output)
 	}
 	t.Logf("\n%s", output)
+	if driver == filepath.Join(fixtures, "driver.py") {
+		t.Run("SIGTERM drains an active response", func(t *testing.T) {
+			checkShutdown(t, dir, tlsPort, metricsPort, cancel, resume)
+		})
+	}
+}
+
+func checkShutdown(
+	t *testing.T,
+	dir, tlsPort, metricsPort string,
+	stop context.CancelFunc,
+	resume chan<- struct{},
+) {
+	t.Helper()
+	ca, err := os.ReadFile(filepath.Join(dir, "certs", "server-root.crt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(ca) {
+		t.Fatal("invalid bench CA")
+	}
+	const host = "web01.bench.test"
+	tr := &http.Transport{TLSClientConfig: &tls.Config{
+		ServerName: host, RootCAs: pool, MinVersion: tls.VersionTLS12,
+	}}
+	defer tr.CloseIdleConnections()
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet,
+		"https://127.0.0.1:"+tlsPort+"/drain", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Host = host
+	resp, err := (&http.Client{Transport: tr, Timeout: 5 * time.Second}).Do(request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	first := make([]byte, len("first\n"))
+	if _, err := io.ReadFull(resp.Body, first); err != nil || string(first) != "first\n" {
+		t.Fatalf("unexpected first chunk %q, %v", first, err)
+	}
+	// The fixture driver forwards SIGTERM to the binary. Keep the response
+	// open until the binary itself reports that it has left readiness.
+	stop()
+	deadline := time.After(2 * time.Second)
+	for {
+		var state observability.State
+		status := managementResponse(t, "http://127.0.0.1:"+metricsPort+"/state")
+		err := json.NewDecoder(status.Body).Decode(&state)
+		_ = status.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !state.Ready {
+			break
+		}
+		select {
+		case <-deadline:
+			t.Fatal("still ready during shutdown")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	close(resume)
+	if rest, err := io.ReadAll(resp.Body); err != nil || string(rest) != "last\n" {
+		t.Fatalf("shutdown truncated the response: %q, %v", rest, err)
+	}
 }
 
 func checkFileState(t *testing.T, management string) {

@@ -125,7 +125,7 @@ func (c *testCluster) bootstrap() {
 	c.secret(
 		defaultNamespace,
 		"cloudflare-edge-auth",
-		map[string][]byte{"current": []byte("disposable-edge")},
+		map[string][]byte{"current": []byte("disposable-edge-current")},
 	)
 	c.secret(defaultNamespace, bootstrapSecret, bootstrapValues())
 	cert, privateKey := testCertificate(c.t, testHost, false)

@@ -8,13 +8,16 @@ import (
 	gateway "sigs.k8s.io/gateway-api/apis/v1"
 
 	"github.com/zekihan/gatehouse/internal/config"
+	"github.com/zekihan/gatehouse/internal/oidclogin"
 	"github.com/zekihan/gatehouse/internal/snapshot"
 )
 
 type requirement struct {
-	required []string
-	ca       bool
-	keyset   bool
+	required    []string
+	encodedKeys []string
+	cookieKeys  []string
+	edgeKeys    []string
+	ca          bool
 }
 
 const (
@@ -33,21 +36,21 @@ func forwardAuthReady(snap *snapshot.Snapshot) bool {
 
 func requiredWatches(op key, cfg *config.Config) (map[key]requirement, map[key]bool) {
 	bootstrapID := key{secrets, op.namespace, bootstrapSecret}
-	required := map[key]requirement{
-		bootstrapID: {required: []string{
-			"oidc-admin-client-secret",
-			"oidc-user-client-secret",
-			"cookie-admin-current",
-			"cookie-admin-previous",
-			"cookie-user-current",
-			"cookie-user-previous",
+	bootstrap := requirement{
+		required: []string{"crowdsec-lapi-key"},
+		encodedKeys: []string{
 			affinityCurrent,
 			affinityPrevious,
 			"gossip-current",
 			"gossip-previous",
-			"crowdsec-lapi-key",
-		}, keyset: true},
+		},
 	}
+	for class := range cfg.AuthClasses {
+		names := oidclogin.CredentialNames(class)
+		bootstrap.required = append(bootstrap.required, names[0])
+		bootstrap.cookieKeys = append(bootstrap.cookieKeys, names[1:]...)
+	}
+	required := map[key]requirement{bootstrapID: bootstrap}
 	named := map[key]bool{
 		bootstrapID: true,
 		{configMaps, "external-ingress", cfg.DeviceTrust.CAConfigMap}: true,
@@ -70,7 +73,7 @@ func requiredWatches(op key, cfg *config.Config) (map[key]requirement, map[key]b
 		if port.EdgeSecret != nil && len(port.EdgeSecret.Keys) != 0 {
 			id := key{secrets, op.namespace, port.EdgeSecret.Secret}
 			req := required[id]
-			req.required = append(req.required, port.EdgeSecret.Keys[0])
+			req.edgeKeys = append(req.edgeKeys, port.EdgeSecret.Keys[0])
 			required[id] = req
 		}
 	}
@@ -87,29 +90,27 @@ func bootstrapReady(objects Objects, requirements map[key]requirement, now time.
 			return false
 		}
 		for _, field := range req.required {
-			if len(data[field]) == 0 || req.keyset && !validBootstrapKey(field, data[field]) {
+			if len(data[field]) == 0 {
+				return false
+			}
+		}
+		for _, field := range req.encodedKeys {
+			if decodeBootstrapKey(data[field]) == nil {
+				return false
+			}
+		}
+		for _, field := range req.cookieKeys {
+			if !oidclogin.ValidCookieKey(string(data[field])) {
+				return false
+			}
+		}
+		for _, field := range req.edgeKeys {
+			if _, valid := config.EdgeCredential(string(data[field])); !valid {
 				return false
 			}
 		}
 	}
 	return true
-}
-
-func validBootstrapKey(name string, data []byte) bool {
-	fields := []string{
-		"cookie-admin-current",
-		"cookie-admin-previous",
-		"cookie-user-current",
-		"cookie-user-previous",
-		affinityCurrent,
-		affinityPrevious,
-		"gossip-current",
-		"gossip-previous",
-	}
-	if !slices.Contains(fields, name) {
-		return true
-	}
-	return decodeBootstrapKey(data) != nil
 }
 
 func decodeBootstrapKey(data []byte) []byte {

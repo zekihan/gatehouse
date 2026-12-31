@@ -11,6 +11,7 @@ import (
 
 	"github.com/zekihan/gatehouse/internal/config"
 	"github.com/zekihan/gatehouse/internal/dependencytls"
+	"github.com/zekihan/gatehouse/internal/oidclogin"
 	"github.com/zekihan/gatehouse/internal/snapshot"
 )
 
@@ -150,7 +151,9 @@ func (c *compiler) bootstrapInputs() {
 		obj := c.objects.get(id.resource, id.namespace, id.name)
 		c.useNamed(id)
 		if values, ok := secretValues(obj); ok {
-			c.data.EdgeSecrets[id.name] = make(map[string]string, len(port.EdgeSecret.Keys))
+			if c.data.EdgeSecrets[id.name] == nil {
+				c.data.EdgeSecrets[id.name] = make(map[string]string, len(port.EdgeSecret.Keys))
+			}
 			for _, name := range port.EdgeSecret.Keys {
 				if value := values[name]; len(value) != 0 {
 					c.data.EdgeSecrets[id.name][name] = string(value)
@@ -163,11 +166,7 @@ func (c *compiler) bootstrapInputs() {
 func oidcSecrets(classes map[string]config.AuthClass, values map[string][]byte) map[string]string {
 	out := make(map[string]string)
 	for class := range classes {
-		for _, name := range []string{
-			"oidc-" + class + "-client-secret",
-			"cookie-" + class + "-current",
-			"cookie-" + class + "-previous",
-		} {
+		for _, name := range oidclogin.CredentialNames(class) {
 			if value, found := values[name]; found {
 				out[name] = string(value)
 			}

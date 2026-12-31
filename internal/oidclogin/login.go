@@ -61,7 +61,7 @@ func NewClass(
 	transport http.RoundTripper,
 	old *Class,
 ) *Class {
-	names := credentialNames(name)
+	names := CredentialNames(name)
 	secret := secrets[names[0]]
 	current := decodeKey(secrets[names[1]])
 	previousValue := secrets[names[2]]
@@ -95,7 +95,8 @@ func NewClass(
 	}
 }
 
-func credentialNames(name string) [3]string {
+// CredentialNames returns the client secret, current cookie key and previous cookie key in order.
+func CredentialNames(name string) [3]string {
 	return [3]string{
 		"oidc-" + name + "-client-secret", "cookie-" + name + "-current",
 		"cookie-" + name + "-previous",
@@ -106,7 +107,7 @@ func credentialNames(name string) [3]string {
 // without exposing them, so their rotation can retire open sessions.
 func CredentialDigest(name string, secrets map[string]string) [32]byte {
 	hash := sha256.New()
-	for _, key := range credentialNames(name) {
+	for _, key := range CredentialNames(name) {
 		value := sha256.Sum256([]byte(secrets[key]))
 		hash.Write(value[:])
 	}

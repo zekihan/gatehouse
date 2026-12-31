@@ -3,7 +3,9 @@ package controller
 import (
 	"slices"
 	"testing"
+	"time"
 
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 
@@ -19,6 +21,71 @@ import (
 )
 
 const backendNamespace = "tenant"
+
+func TestTLSRouteDialTimeout(t *testing.T) {
+	t.Parallel()
+	const host = "stream.test"
+	const port = 8443
+	cfg := &config.Config{
+		ClusterNetworks: config.ClusterNetworks{Pods: []string{"10.42.0.0/16"}},
+		Hosts: map[string]config.Host{
+			host: {Namespace: backendNamespace, Protection: "public"},
+		},
+	}
+	svc := backendService(map[string]string{"app": "service"}, "10.43.0.15")
+	slice := backendSlice(svc, "ready", discovery.AddressTypeIPv4, 80, true, "10.42.1.15")
+	ref := gateway.BackendObjectReference{Name: "app", Port: new(gateway.PortNumber(80))}
+	rules := []gateway.TLSRouteRule{
+		{BackendRefs: []gateway.BackendRef{{BackendObjectReference: ref}}},
+	}
+	for _, timeout := range []time.Duration{2 * time.Second, 25 * time.Second} {
+		settings := &policy.BackendPolicy{
+			APIVersion: policy.Group + "/v1alpha1",
+			Kind:       "BackendPolicy",
+			Name:       "dial",
+			Namespace:  backendNamespace,
+			Spec: policy.BackendPolicySpec{
+				TargetRefs: []policy.TargetRef{
+					{Kind: "Service", Name: svc.Name, SectionName: "http"},
+				},
+				DialTimeout: timeout.String(),
+				ProxyV2:     true,
+			},
+		}
+		c := backendCompiler(cfg, backendObjects(t, svc, slice, settings))
+		c.data.Ports = make(map[uint16]map[string]snapshot.Host)
+		out := c.bindTLS(key{tlsRoutes, backendNamespace, "stream"},
+			attachment{host: host, status: &listenerStatus{port: port}},
+			rules, gateway.ParentReference{Name: "gatehouse"})
+		got := c.data.Ports[port][host]
+		if !out.valid() || got.Passthrough == nil || !got.Passthrough.ProxyV2 ||
+			got.PassthroughDialTimeout != timeout {
+			t.Errorf(
+				"TLSRoute outcome %+v, dial timeout %v, want %v",
+				out,
+				got.PassthroughDialTimeout,
+				timeout,
+			)
+		}
+	}
+}
+
+func TestDeviceExceptionCutoff(t *testing.T) {
+	t.Parallel()
+	plan := &snapshot.Backend{Service: "ns/device", Port: 8006, TLSRequired: true}
+	cfg := &config.Config{DeviceTrust: config.DeviceTrust{Exceptions: []config.DeviceException{
+		{Service: plan.Service, Port: plan.Port, Expires: "2099-01-01T12:10:11.5+03:00"},
+	}}}
+	expiry := time.Date(2099, time.January, 1, 9, 10, 11, 500_000_000, time.UTC)
+	c := compiler{cfg: cfg, now: expiry.Add(-time.Nanosecond)}
+	if !c.deviceException(plan) {
+		t.Fatal("exception should be valid before expiry")
+	}
+	c.now = expiry
+	if c.deviceException(plan) {
+		t.Fatal("exception still valid at expiry")
+	}
+}
 
 func TestBackendPolicyRejectsReservedStickyCookie(t *testing.T) {
 	t.Parallel()
@@ -55,6 +122,28 @@ func TestEndpointSliceOutsideOperatorNetworks(t *testing.T) {
 	if plan.failure != "" || len(plan.backend.Endpoints) != 0 {
 		t.Fatalf("endpoint outside operator networks accepted: %+v %q",
 			plan.backend, plan.failure)
+	}
+}
+
+func TestEndpointSliceReadinessDefaults(t *testing.T) {
+	t.Parallel()
+	cfg := &config.Config{ClusterNetworks: config.ClusterNetworks{Pods: []string{"192.0.2.0/24"}}}
+	svc := backendService(nil, "198.51.100.1")
+	slice := backendSlice(svc, "manual", discovery.AddressTypeIPv4, 80, false,
+		"192.0.2.1", "192.0.2.2", "192.0.2.3", "192.0.2.4", "192.0.2.5", "203.0.113.1")
+	slice.Endpoints[0].Conditions.Ready = nil
+	slice.Endpoints[1].Conditions.Ready = new(false)
+	slice.Endpoints[2].Conditions = discovery.EndpointConditions{Terminating: new(true)}
+	slice.Endpoints[3].Conditions.Terminating = new(true)
+	slice.Endpoints[5].Conditions.Ready = nil
+
+	plan := resolveBackend(t, cfg, backendObjects(t, svc, slice), 80)
+	if plan.failure != "" || plan.backend == nil {
+		t.Fatalf("backend resolution failed: %q", plan.failure)
+	}
+	want := []string{"192.0.2.1:80", "192.0.2.5:80"}
+	if !slices.Equal(plan.backend.Endpoints, want) {
+		t.Fatalf("eligible endpoints = %v, want %v", plan.backend.Endpoints, want)
 	}
 }
 
@@ -249,6 +338,103 @@ func TestClusterIPDependsOnEveryServiceSlice(t *testing.T) {
 	if _, ok := c.inputs[key{endpointSlices, backendNamespace, manual.Name}]; !ok {
 		t.Fatal("the unowned slice is not a snapshot input")
 	}
+}
+
+func TestProxyV2BackendPolicyByRouteKind(t *testing.T) {
+	t.Parallel()
+	cfg := &config.Config{ClusterNetworks: config.ClusterNetworks{Pods: []string{"192.0.2.0/24"}}}
+	svc := backendService(nil, "198.51.100.1")
+	port := backendSlice(svc, "web", discovery.AddressTypeIPv4, 80, true, "192.0.2.1")
+	other := backendSlice(svc, "other", discovery.AddressTypeIPv4, 8006, true, "192.0.2.2")
+	p := backendPortPolicy(policy.BackendPolicySpec{ProxyV2: true})
+	c := backendCompiler(cfg, backendObjects(t, svc, p, port, other))
+	ref := gateway.BackendObjectReference{Name: "app", Port: new(gateway.PortNumber(80))}
+	stream := referenceFor(c.gatewayID(), "stream")
+	plan := c.backendRef(key{tlsRoutes, backendNamespace, "stream"}, ref, stream, false)
+	if plan.failure != "" || plan.backend == nil || !plan.backend.ProxyV2 {
+		t.Fatalf("TLS passthrough lost PROXY v2: %q", plan.failure)
+	}
+
+	web := referenceFor(key{listenerSets, backendNamespace, "app"}, "web")
+	ctx := ruleContext{
+		id: key{httpRoutes, backendNamespace, "web"}, parent: web,
+		registry: config.Host{Namespace: backendNamespace, Protection: "public"},
+	}
+	var route snapshot.Route
+	state := c.resolveHTTPBackends(&route, ctx, []gateway.HTTPBackendRef{
+		{BackendObjectReference: ref, Weight: new(int32(2))},
+		{Name: "app", Port: new(gateway.PortNumber(8006))},
+	})
+	const reason = "UnsupportedProtocol"
+	if state.unresolved != reason || route.InvalidPolicy || len(route.Backends) != 2 ||
+		route.Backends[0].Weight != 2 || route.Backends[0].Backend != nil ||
+		route.Backends[1].Backend == nil {
+		t.Errorf("HTTP resolution = %+v, backends = %+v", state, route.Backends)
+	}
+	checkBackendPolicyStatus(t, c, web, reason)
+	checkBackendPolicyStatus(t, c, stream, "")
+}
+
+func TestClusterIPPolicyTracksServiceAddressFamily(t *testing.T) {
+	t.Parallel()
+	cfg := &config.Config{ClusterNetworks: config.ClusterNetworks{
+		Services: []string{"198.51.100.0/24", "2001:db8::/64"},
+	}}
+	p := backendPortPolicy(policy.BackendPolicySpec{ClusterIP: true, AddressFamily: "IPv6"})
+	svc := backendService(nil, "198.51.100.1")
+	source := key{httpRoutes, backendNamespace, "app"}
+	ancestor := referenceFor(key{listenerSets, backendNamespace, "app"}, "web")
+	ref := gateway.BackendObjectReference{Name: "app", Port: new(gateway.PortNumber(80))}
+	c := backendCompiler(cfg, backendObjects(t, svc, p))
+	plan := c.backendRef(source, ref, ancestor, false)
+	if plan.backend != nil || plan.failure != "InvalidClusterIP" {
+		t.Fatalf("IPv4-only service: expected InvalidClusterIP, got %+v", plan)
+	}
+	checkBackendPolicyStatus(t, c, ancestor, "InvalidClusterIP")
+
+	svc.Spec.ClusterIPs = append(svc.Spec.ClusterIPs, "2001:db8::1")
+	c = backendCompiler(cfg, backendObjects(t, svc, p))
+	plan = c.backendRef(source, ref, ancestor, false)
+	if plan.failure != "" || plan.backend == nil || plan.backend.ClusterIP != "[2001:db8::1]:80" {
+		t.Fatalf("dual-stack service: expected IPv6 backend, got %+v", plan)
+	}
+	checkBackendPolicyStatus(t, c, ancestor, "")
+}
+
+func backendPortPolicy(spec policy.BackendPolicySpec) *policy.BackendPolicy {
+	spec.TargetRefs = []policy.TargetRef{{Kind: "Service", Name: "app", SectionName: "http"}}
+	return &policy.BackendPolicy{
+		APIVersion: policy.Group + "/v1alpha1", Kind: "BackendPolicy",
+		Name: "app", Namespace: backendNamespace, Generation: 1, Spec: spec,
+	}
+}
+
+func checkBackendPolicyStatus(
+	t *testing.T,
+	c *compiler,
+	ref gateway.ParentReference,
+	failure string,
+) {
+	t.Helper()
+	s := c.statuses[key{backendPolicies, backendNamespace, "app"}]
+	if s == nil {
+		t.Fatal("missing BackendPolicy status")
+	}
+	for _, parent := range s.parents {
+		if sameRef(ref, parent.ref) {
+			conditions := mergeConditions(nil, s.generation, parent.outcome, true)
+			got := meta.FindStatusCondition(conditions, programmed)
+			want := metav1.ConditionTrue
+			if failure != "" {
+				want = metav1.ConditionFalse
+			}
+			if got == nil || got.Status != want || got.Reason != fallback(failure, programmed) {
+				t.Errorf("policy Programmed = %+v, want %s with failure %q", got, want, failure)
+			}
+			return
+		}
+	}
+	t.Errorf("missing BackendPolicy ancestor %v", ref)
 }
 
 func backendCompiler(cfg *config.Config, objects Objects) *compiler {
