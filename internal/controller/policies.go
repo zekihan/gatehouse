@@ -357,25 +357,59 @@ func (c *compiler) markPolicy(
 }
 
 func (c *compiler) recordPolicyStatuses() {
-	gatewayActive := c.statuses[c.gatewayID()] != nil
+	gw := c.statuses[c.gatewayID()]
 	for _, res := range []resource{routePolicies, backendPolicies, tlsPolicies} {
 		for _, obj := range c.objects.list(res, "") {
 			id := key{res, obj.GetNamespace(), obj.GetName()}
-			if c.statuses[id] != nil {
-				continue
-			}
-			if gatewayActive && c.namespaceRelevant(id.namespace) {
+			if gw != nil && c.statuses[id] == nil && c.namespaceRelevant(id.namespace) {
 				c.markPolicy(
 					res,
 					obj,
-					referenceFor(c.gatewayID(), ""),
+					referenceFor(gw.id, ""),
 					outcome{rejected: "NoMatchingTarget"},
 				)
+			}
+			if s := c.statuses[id]; s != nil && gw != nil {
+				s.limitPolicyAncestors(gw)
 			} else if hasOwnedParent(obj, "ancestors") {
 				c.statusOnly(res, obj)
 			}
 		}
 	}
+}
+
+func (s *objectStatus) limitPolicyAncestors(gw *objectStatus) {
+	// Gateway API PolicyStatus and the Gatehouse CRDs share a 16-entry limit
+	// across controllers. Only this controller's entries can be replaced.
+	available := 16
+	prior, _, err := unstructured.NestedFieldNoCopy(s.object.Object, "status", "ancestors")
+	if err != nil {
+		return
+	}
+	if entries, ok := prior.([]any); ok {
+		for _, item := range entries {
+			if entry, ok := item.(map[string]any); !ok ||
+				entry["controllerName"] != controllerName {
+				available--
+			}
+		}
+	}
+	if len(s.parents) <= available {
+		return
+	}
+	if available <= 0 {
+		s.parents = nil
+		gw.unresolved = fallback(gw.unresolved, "PolicyAncestorLimitExceeded")
+		return
+	}
+	// All attachments belong to this Gateway. Report a failure if any
+	// listener fails when there is no room for per-listener detail.
+	ancestor := parentStatus{ref: referenceFor(gw.id, "")}
+	for _, parent := range s.parents {
+		ancestor.rejected = fallback(ancestor.rejected, parent.rejected)
+		ancestor.unresolved = fallback(ancestor.unresolved, parent.unresolved)
+	}
+	s.parents = []parentStatus{ancestor}
 }
 
 func (c *compiler) namespaceRelevant(namespace string) bool {
