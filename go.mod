@@ -10,7 +10,7 @@ require (
 	github.com/klauspost/compress v1.21.0
 	github.com/santhosh-tekuri/jsonschema/v6 v6.0.3
 	github.com/yuin/gopher-lua v1.1.2
-	github.com/zekihan/traefik-mtls-authz v0.2.1
+	github.com/zekihan/traefik-mtls-authz v0.2.2
 	github.com/zekihan/traefik-real-ip v0.5.0
 	go.yaml.in/yaml/v4 v4.0.0
 	golang.org/x/crypto v0.62.0
