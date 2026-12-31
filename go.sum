@@ -123,8 +123,8 @@ github.com/xyproto/randomstring v1.0.5 h1:YtlWPoRdgMu3NZtP45drfy1GKoojuR7hmRcnhZ
 github.com/xyproto/randomstring v1.0.5/go.mod h1:rgmS5DeNXLivK7YprL0pY+lTuhNQW3iGxZ18UQApw/E=
 github.com/yuin/gopher-lua v1.1.2 h1:yF/FjE3hD65tBbt0VXLE13HWS9h34fdzJmrWRXwobGA=
 github.com/yuin/gopher-lua v1.1.2/go.mod h1:7aRmXIWl37SqRf0koeyylBEzJ+aPt8A+mmkQ4f1ntR8=
-github.com/zekihan/traefik-mtls-authz v0.2.1 h1:A7ORS3tti3OOHc+FkdE8p+KANmhv9RH6TFzkgEEXmBU=
-github.com/zekihan/traefik-mtls-authz v0.2.1/go.mod h1:0iTKE9jdVCGVEdgXNct3vfzfcII3LS4b39wgxwBh6p0=
+github.com/zekihan/traefik-mtls-authz v0.2.2 h1:/Zq1LVb+sYRzhwBJuh/C9zXnkWeRaDVZM+aVjTh6S8o=
+github.com/zekihan/traefik-mtls-authz v0.2.2/go.mod h1:A6bZ/RYlOwc4c1BWe8leoHWg8t1dBkamBxaqffOWw+0=
 github.com/zekihan/traefik-real-ip v0.5.0 h1:JxGR7+UJbMEGUHxwXlakJO4zBXn+/VeIDlib/FNU7XU=
 github.com/zekihan/traefik-real-ip v0.5.0/go.mod h1:da+Ynv1kTA22gNcZeWlmkGjXby/STLZnhm3vEtRw4as=
 go.uber.org/goleak v1.3.0 h1:2K3zAYmnTNqV73imy9J1T3WC+gmCePx2hEGkimedGto=
