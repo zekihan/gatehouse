@@ -37,6 +37,15 @@ type counter struct {
 
 type entry map[origin]*counter
 
+// An overflow bucket can serve several routes. Keep each active route and
+// limit associated with its gauge locally, without changing the gossip keys.
+type activeGauge struct {
+	route string
+	key   string
+	item  *counter
+	limit uint64
+}
+
 type epochMark struct {
 	epoch int64
 	at    int64
@@ -52,6 +61,7 @@ type Limiter struct {
 	latest         map[string]epochMark
 	dirty          map[string]bool
 	pressures      map[string]map[int64]float64
+	active         map[activeGauge]uint64
 	resync         bool
 	overflowEvents uint64
 	lastSweep      int64
@@ -72,6 +82,7 @@ func newLimiter(id origin, resync bool) *Limiter {
 		latest:    make(map[string]epochMark),
 		dirty:     make(map[string]bool),
 		pressures: make(map[string]map[int64]float64),
+		active:    make(map[activeGauge]uint64),
 		resync:    resync,
 	}
 }
@@ -111,8 +122,10 @@ func (l *Limiter) Admit(
 		client.Slots = make(map[int64]uint64)
 	}
 	client.Slots[slot]++
-	l.writeGauge(clientKey, client, clientOverflow, client.Gauge.Value+1, slot)
-	l.writeGauge(hostKey, hostCounter, hostOverflow, hostCounter.Gauge.Value+1, slot)
+	clientGauge := activeGauge{route, clientKey, client, caps[2]}
+	hostGauge := activeGauge{route, hostKey, hostCounter, caps[3]}
+	l.pin(clientGauge, slot)
+	l.pin(hostGauge, slot)
 	clientCount.minute++
 	clientCount.slot++
 	clientCount.flight++
@@ -122,8 +135,9 @@ func (l *Limiter) Admit(
 		l.mu.Lock()
 		defer l.mu.Unlock()
 		now := l.now().Unix()
-		l.writeGauge(clientKey, client, clientOverflow, client.Gauge.Value-1, now)
-		l.writeGauge(hostKey, hostCounter, hostOverflow, hostCounter.Gauge.Value-1, now)
+		l.sweep(now)
+		l.unpin(clientGauge, now)
+		l.unpin(hostGauge, now)
 	})
 	return release, true
 }
@@ -224,11 +238,24 @@ func saturatingAdd(a, b uint64) uint64 {
 	return a + b
 }
 
-func (l *Limiter) writeGauge(key string, c *counter, overflow bool, value uint64, slot int64) {
+func (l *Limiter) pin(g activeGauge, slot int64) {
+	l.active[g]++
+	l.writeGauge(g, g.item.Gauge.Value+1, slot)
+}
+
+func (l *Limiter) unpin(g activeGauge, slot int64) {
+	l.active[g]--
+	if l.active[g] == 0 {
+		delete(l.active, g)
+	}
+	l.writeGauge(g, g.item.Gauge.Value-1, slot)
+}
+
+func (l *Limiter) writeGauge(g activeGauge, value uint64, slot int64) {
 	l.sequence++
-	c.Gauge = gauge{Seq: l.sequence, Value: value, At: slot}
-	if !overflow {
-		l.dirty[key] = true
+	g.item.Gauge = gauge{Seq: l.sequence, Value: value, At: slot}
+	if g.key != "" {
+		l.dirty[g.key] = true
 	}
 }
 
@@ -260,6 +287,12 @@ func (l *Limiter) sweep(slot int64) {
 }
 
 func (l *Limiter) sweepMetadata(slot int64) {
+	// Sample before a release can lower the peak, even when no new requests
+	// or metrics scrapes arrived while the request was in flight.
+	for g := range l.active {
+		count := l.counts(g.key, g.item, slot, g.key == "")
+		l.recordPressure(g.route, slot, float64(count.flight)/float64(g.limit))
+	}
 	for name, mark := range l.latest {
 		if _, live := l.peers[origin{Name: name, Epoch: mark.epoch}]; !live &&
 			mark.at <= slot-window {
@@ -290,6 +323,10 @@ func keep(c *counter, slot int64) bool {
 func (l *Limiter) pressure(route string, slot int64, client, host usage, caps [4]uint64) {
 	high := max(float64(client.minute)/float64(caps[0]), float64(client.slot)/float64(caps[1]),
 		float64(client.flight)/float64(caps[2]), float64(host.flight)/float64(caps[3]))
+	l.recordPressure(route, slot, high)
+}
+
+func (l *Limiter) recordPressure(route string, slot int64, high float64) {
 	values := l.pressures[route]
 	if values == nil {
 		values = make(map[int64]float64)

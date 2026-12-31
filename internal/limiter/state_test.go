@@ -77,6 +77,81 @@ func TestAlignedWindow(t *testing.T) {
 	expect(t, node, 4, 3, cfg)
 }
 
+func TestPressureTracksLongRequests(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		cfg  config.Limits
+	}{
+		{"client", limits(120, 10, 1, 4)},
+		{"host", limits(120, 10, 4, 1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			slot := int64(start)
+			node := testNode("node", 1, false, &slot)
+			release, ok := node.Admit(route, clientIP, host, tc.cfg)
+			if !ok {
+				t.Fatal("initial request refused")
+			}
+			slot += window + 1
+			if got := node.Metrics().RoutePressure[route]; got != 1 {
+				t.Errorf("pressure with a pinned request = %g, want 1", got)
+			}
+			expect(t, node, 1, 0, tc.cfg)
+			slot += 2 * window
+			release()
+			release()
+			slot += window - 1
+			if got := node.Metrics().RoutePressure[route]; got != 1 {
+				t.Errorf("pressure within one minute of release = %g, want 1", got)
+			}
+			slot++
+			if _, found := node.Metrics().RoutePressure[route]; found {
+				t.Error("idle route still has a pressure sample")
+			}
+		})
+	}
+}
+
+func TestPressureExpiresEarlierPeaks(t *testing.T) {
+	slot := int64(start)
+	node := testNode("node", 1, false, &slot)
+	cfg := limits(120, 2, 4, 8)
+	release, ok := node.Admit(route, clientIP, host, cfg)
+	if !ok {
+		t.Fatal("initial request refused")
+	}
+	expect(t, node, 1, 1, cfg)
+	if got := node.Metrics().RoutePressure[route]; got != 1 {
+		t.Errorf("pressure at per-second limit = %g, want 1", got)
+	}
+	slot += window
+	if got := node.Metrics().RoutePressure[route]; got != 0.25 {
+		t.Errorf("pressure after the burst expired = %g, want 0.25", got)
+	}
+	release()
+}
+
+func TestPressureIncludesLivePeerGauges(t *testing.T) {
+	slot := int64(start)
+	a, b := testNode("a", 1, false, &slot), testNode("b", 1, false, &slot)
+	see(a, b)
+	cfg := limits(120, 10, 2, 4)
+	if send(a, clientIP, 1, cfg, false) != 1 || send(b, clientIP, 1, cfg, false) != 1 {
+		t.Fatal("initial requests refused")
+	}
+	for slot < start+2*window {
+		transfer(b, a, false)
+		slot += gaugeRefresh
+	}
+	if got := a.Metrics().RoutePressure[route]; got != 1 {
+		t.Errorf("pressure with a live peer = %g, want 1", got)
+	}
+	slot += window
+	if got := a.Metrics().RoutePressure[route]; got != 0.5 {
+		t.Errorf("pressure after the peer gauge expired = %g, want 0.5", got)
+	}
+}
+
 func TestSnapshotsRepairLossAndHoldGauges(t *testing.T) {
 	slot := int64(start)
 	a, b := testNode("a", 1, false, &slot), testNode("b", 1, false, &slot)
@@ -326,7 +401,16 @@ func TestHighCardinalityKeepsTrackedAndOverflowState(t *testing.T) {
 	if len(node.shared) != sharedKeys || node.overflowEvents == 0 {
 		t.Fatalf("shared keys %d, overflow events %d", len(node.shared), node.overflowEvents)
 	}
+	const other = "apps/other"
+	overflow, ok := node.Admit(other, clientIP, host, limits(120, 10, 2, 4))
+	if !ok {
+		t.Fatal("overflow request refused")
+	}
 	slot += 1800
+	if got := node.Metrics().RoutePressure[other]; got != 0.5 {
+		t.Errorf("overflow pressure = %g, want 0.5", got)
+	}
+	overflow()
 	expect(t, node, 1, 0, cfg)
 	if len(node.shared) != 2 {
 		t.Fatalf(
@@ -335,6 +419,9 @@ func TestHighCardinalityKeepsTrackedAndOverflowState(t *testing.T) {
 		)
 	}
 	pinned()
+	if len(node.active) != 0 {
+		t.Errorf("retained %d active gauges after all requests finished", len(node.active))
+	}
 	expect(t, node, 2, 1, cfg)
 	slot += window
 	expect(t, node, 2, 1, cfg)
